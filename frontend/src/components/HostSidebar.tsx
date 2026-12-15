@@ -1,4 +1,5 @@
-import { ChevronRight, Server } from "lucide-react";
+import { ChevronRight, Pencil, Plus, Server, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import type { HostStatus } from "@/types";
@@ -8,10 +9,18 @@ export function HostSidebar({
   hosts,
   selected,
   onSelect,
+  canManage,
+  onAdd,
+  onEdit,
+  onRemove,
 }: {
   hosts: HostStatus[];
   selected: string;
   onSelect: (host: string) => void;
+  canManage: boolean;
+  onAdd: () => void;
+  onEdit: (host: string) => void;
+  onRemove: (host: string) => void;
 }) {
   const reachable = hosts.filter((h) => h.reachable).length;
   return (
@@ -29,8 +38,8 @@ export function HostSidebar({
           {hosts.map((h) => {
             const active = h.host === selected;
             return (
+              <div key={h.host}>
               <button
-                key={h.host}
                 onClick={() => onSelect(h.host)}
                 className={cn(
                   "w-full text-left rounded-lg px-3 py-2 transition-colors border",
@@ -64,9 +73,25 @@ export function HostSidebar({
                   </div>
                 )}
               </button>
+              {canManage && h.managed && active && (
+                <div className="flex justify-end gap-1 px-1 pt-1">
+                  <Button size="xs" variant="ghost" onClick={() => onEdit(h.host)}>
+                    <Pencil className="h-3.5 w-3.5" /> Edit
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => onRemove(h.host)}>
+                    <Trash2 className="h-3.5 w-3.5" /> Remove
+                  </Button>
+                </div>
+              )}
+              </div>
             );
           })}
         </div>
+        {canManage && (
+          <Button size="sm" variant="outline" className="mt-2 w-full" onClick={onAdd}>
+            <Plus className="h-3.5 w-3.5" /> Add host
+          </Button>
+        )}
       </CardContent>
     </Card>
   );

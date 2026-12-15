@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { MonitorPlay, RefreshCw, ShieldCheck, Server } from "lucide-react";
 import { HostSidebar } from "@/components/HostSidebar";
+import { HostDialog } from "@/components/HostDialog";
 import { VmTable } from "@/components/VmTable";
 import { VmStatsSheet } from "@/components/VmStatsSheet";
 import { VmDetailsDialog } from "@/components/VmDetailsDialog";
@@ -23,7 +24,7 @@ export default function App() {
   const [meLoading, setMeLoading] = useState(true);
 
   // Host list: polled on a slow cadence (separate from VM stats).
-  const hostsPoll = usePolling<{ hosts: HostStatus[] }>(() => api.hosts(), 30, {
+  const hostsPoll = usePolling<{ hosts: HostStatus[]; can_manage?: boolean }>(() => api.hosts(), 30, {
     enabled: !!me,
   });
 
@@ -42,6 +43,7 @@ export default function App() {
   const [xmlOpen, setXmlOpen] = useState(false);
   const [defineOpen, setDefineOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [hostDialog, setHostDialog] = useState<{ open: boolean; edit: string | null }>({ open: false, edit: null });
 
   // ---- bootstrap: /api/me --------------------------------------------------
   useEffect(() => {
@@ -143,6 +145,17 @@ export default function App() {
     }
   }
 
+  async function handleRemoveHost(name: string) {
+    if (!window.confirm(`Remove host "${name}" from Webvirt? Its VMs are not touched.`)) return;
+    try {
+      await api.deleteHost(name);
+      toast({ title: `Removed ${name}` });
+      hostsPoll.refresh();
+    } catch (e) {
+      toast({ title: "Remove failed", description: e instanceof Error ? e.message : String(e), variant: "error" });
+    }
+  }
+
   function handleLogout() {
     // Backend /logout destroys the local session and 302s to the IdP end-session endpoint.
     window.location.href = "/logout";
@@ -200,6 +213,10 @@ export default function App() {
             hosts={hosts}
             selected={selectedHost}
             onSelect={setSelectedHost}
+            canManage={!!hostsPoll.data?.can_manage}
+            onAdd={() => setHostDialog({ open: true, edit: null })}
+            onEdit={(name) => setHostDialog({ open: true, edit: name })}
+            onRemove={handleRemoveHost}
           />
           <VmTable
             host={selectedHostObj}
@@ -245,6 +262,15 @@ export default function App() {
       <XmlEditor host={selectedHost} vm={xmlVm} open={xmlOpen} onOpenChange={setXmlOpen} />
       <DefineVmDialog host={selectedHost} open={defineOpen} onOpenChange={setDefineOpen} onDefined={refreshVmList} />
       <CreateVmWizard host={selectedHost} open={createOpen} onOpenChange={setCreateOpen} onCreated={refreshVmList} />
+      <HostDialog
+        open={hostDialog.open}
+        editName={hostDialog.edit}
+        onOpenChange={(open) => setHostDialog((d) => ({ ...d, open }))}
+        onSaved={(name) => {
+          setSelectedHost(name);
+          hostsPoll.refresh();
+        }}
+      />
       <Toaster />
     </div>
   );

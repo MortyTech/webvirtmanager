@@ -23,3 +23,6 @@ config.ini
 .DS_Store
 .vscode/
 .idea/
+
+# hosts added in the UI, SSH keys
+data/

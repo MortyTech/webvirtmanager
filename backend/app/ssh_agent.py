@@ -60,7 +60,8 @@ def maybe_start_agent(hosts: Dict[str, object]) -> None:
     for h in hosts.values():
         auth = getattr(h, "auth_type", "")
         kf = getattr(h, "key_file", "")
-        if auth == "ssh_key" and kf:
+        # UI-added hosts pass their key on the ssh command line instead
+        if auth == "ssh_key" and kf and not getattr(h, "managed", False):
             p = os.path.expanduser(kf)
             if p not in seen:
                 seen.add(p)

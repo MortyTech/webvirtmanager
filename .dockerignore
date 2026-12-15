@@ -20,3 +20,4 @@ config.ini
 *.log
 *.jpeg
 README.md
+data

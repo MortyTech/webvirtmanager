@@ -29,6 +29,7 @@ class _ImmutableStatic(StaticFiles):
 
 from .auth import AuthMiddleware, mount_auth_routes, mount_me_route, reset_client
 from .config import get_config, reload_config
+from .host_admin import router as admin_router
 from .routes import router as api_router
 from .vnc_proxy import router as vnc_router, start_reaper, _gc_sessions
 
@@ -105,6 +106,7 @@ def create_app() -> FastAPI:
     mount_auth_routes(app)
 
     app.include_router(api_router)
+    app.include_router(admin_router)
     app.include_router(vnc_router)
 
     # Static SPA assets (Vite build output → dist/assets, copied into STATIC_DIR)

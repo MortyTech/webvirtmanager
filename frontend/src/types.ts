@@ -8,7 +8,29 @@ export interface MeResponse {
   detail?: string;
 }
 
+export interface HostForm {
+  name: string;
+  kind: "ssh" | "tcp-sasl" | "tcp-none" | "local";
+  address: string;
+  port: string;
+  username: string;
+  password: string;
+  private_key: string;
+}
+
+export interface HostKeyScan {
+  status: "trusted" | "new" | "changed";
+  keys: { type: string; fingerprint: string }[];
+}
+
+export interface HostTestResult {
+  hostname: string;
+  libvirt_version: string;
+  vms: number;
+}
+
 export interface HostStatus {
+  managed?: boolean;
   host: string;
   uri?: string;
   reachable: boolean;

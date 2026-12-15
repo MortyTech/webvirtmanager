@@ -58,6 +58,9 @@ COPY backend/config.ini.example ./config.ini.example
 # Compiled frontend served as static assets by FastAPI.
 COPY --from=frontend /build/dist ./static
 
+# Hosts added in the web UI (and Webvirt's SSH key); mount a volume here.
+RUN mkdir -p /app/data
+
 # No default config.ini on purpose: mount your own at /app/config.ini. Without
 # it (or without [auth] mode) the app refuses to start and says why.
 

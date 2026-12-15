@@ -49,7 +49,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
+
+from . import host_store
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -117,6 +119,16 @@ class HostConfig:
     key_file: str = ""            # ssh_key only; "" = default mapped key
     username: str = ""            # sasl only
     password: str = ""            # sasl only
+    managed: bool = False         # added in the web UI (editable there)
+    ssh_dir: str = ""             # managed ssh hosts: holds known_hosts + ssh wrapper
+
+    @property
+    def libvirt_uri(self) -> str:
+        """The URI libvirt actually opens."""
+        if not (self.managed and self.ssh_dir):
+            return self.connection_uri
+        return (f"{self.connection_uri}?command={quote(str(host_store.wrapper(self.ssh_dir)))}"
+                f"&keyfile={quote(self.key_file)}")
 
     @property
     def transport(self) -> str:
@@ -135,7 +147,15 @@ class HostConfig:
 
 
 @dataclass
+class HostManagementConfig:
+    enabled: bool = False         # allow adding/removing hosts in the web UI
+    data_dir: str = "/app/data"   # hosts.json, SSH key and known_hosts
+    admin_groups: list = field(default_factory=list)  # oidc: [] = every signed-in user
+
+
+@dataclass
 class Config:
+    management: HostManagementConfig = field(default_factory=HostManagementConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     oidc: OidcConfig = field(default_factory=OidcConfig)
     vnc: VncConfig = field(default_factory=VncConfig)
@@ -174,7 +194,7 @@ def _strip_quotes(s: str) -> str:
 
 
 # Sections that are NOT hosts.
-_NON_HOST_SECTIONS = {"auth", "oidc", "vnc", "hosts"}
+_NON_HOST_SECTIONS = {"auth", "oidc", "vnc", "hosts", "host_management"}
 
 _VALID_AUTH_TYPES = {"ssh_key", "sasl", "none"}
 
@@ -294,9 +314,46 @@ def _parse_ini(path: str) -> Config:
             password=_strip_quotes(parser.get(sec, "password", fallback="")),
         )
 
-    cfg.hosts = hosts
     _validate_hosts(hosts)
+
+    mgmt = HostManagementConfig()
+    if parser.has_section("host_management"):
+        sec = "host_management"
+        mgmt.enabled = _as_bool(parser.get(sec, "enabled", fallback="false"), False)
+        mgmt.data_dir = parser.get(sec, "data_dir", fallback="").strip() or mgmt.data_dir
+        mgmt.admin_groups = [g.strip() for g in parser.get(sec, "admin_groups", fallback="").split(",") if g.strip()]
+    cfg.management = mgmt
+    if mgmt.enabled:
+        for name, rec in host_store.load(mgmt.data_dir).items():
+            if name in hosts:
+                print(f"[hosts] '{name}' is defined in config.ini; ignoring the UI entry", flush=True)
+                continue
+            try:
+                h = managed_host(rec, mgmt.data_dir)
+                _validate_hosts({name: h})
+            except (ConfigError, KeyError, TypeError) as e:
+                print(f"[hosts] skipping UI host '{name}': {e}", flush=True)
+                continue
+            hosts[name] = h
+
+    cfg.hosts = hosts
     return cfg
+
+
+def managed_host(rec: dict, data_dir: str) -> HostConfig:
+    """HostConfig for a record from hosts.json."""
+    h = HostConfig(
+        name=rec["name"],
+        connection_uri=host_store.uri_for(rec),
+        auth_type=host_store.auth_type_for(rec),
+        username=rec.get("username", "") if rec["kind"] == "tcp-sasl" else "",
+        password=rec.get("password", ""),
+        managed=True,
+    )
+    if rec["kind"] == "ssh":
+        h.ssh_dir = data_dir
+        h.key_file = str(Path(data_dir) / "keys" / rec.get("key", "webvirt"))
+    return h
 
 
 def _apply_auth_env(cfg: Config) -> None:

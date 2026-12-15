@@ -87,7 +87,7 @@ def _open_conn(hcfg):
     PASSWORD/PASSPHRASE, plus USERNAME and REALM. Leaving any requested type
     unfilled makes sasl_client_step fail with SASL_FAIL ('generic failure').
     """
-    uri = hcfg.connection_uri
+    uri = hcfg.libvirt_uri
     if hcfg.auth_type == "sasl":
         # libvirt credential type constants (use getattr for robustness).
         CRED_USERNAME = getattr(libvirt, "VIR_CRED_USERNAME", 1)
@@ -153,6 +153,19 @@ def _get_conn(host: str):
             raise HostUnreachable(str(e)) from e
         _pool[host][0] = conn
         return conn, lock
+
+
+def drop_host(host: str) -> None:
+    """Forget a host's pooled connection (after it was edited or removed)."""
+    with _pool_lock:
+        entry = _pool.pop(host, None)
+    if entry:
+        with entry[1]:
+            if entry[0] is not None:
+                try:
+                    entry[0].close()
+                except Exception:
+                    pass
 
 
 def close_pool() -> None:

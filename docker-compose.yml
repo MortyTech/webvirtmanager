@@ -23,4 +23,5 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:-}
     volumes:
       - ./config.ini:/app/config.ini:ro
+      - ./data:/app/data            # hosts added in the web UI + Webvirt's SSH key
       - ${SSH_DIR:-~/.ssh}:/root/.ssh:ro

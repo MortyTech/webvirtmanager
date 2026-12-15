@@ -130,3 +130,11 @@ auth_type = none                   ; plain TCP; username/password ignored
 [vnc]
 mode = ssh
 
+
+# Add / edit / remove hosts in the web UI (off by default). Hosts in this file
+# stay read-only there. UI hosts, Webvirt's SSH key and known_hosts are kept in
+# data_dir (mount it as a volume).
+# [host_management]
+# enabled = true
+# data_dir = /app/data
+# admin_groups = webvirt-admins     ; oidc only; empty = every signed-in user

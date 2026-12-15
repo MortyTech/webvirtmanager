@@ -313,6 +313,28 @@ work when there is no `[auth]` section — `true` means `oidc`, `false` means
 
 ---
 
+## Adding hosts in the web UI
+
+Off by default. Enable it in `config.ini` and keep `/app/data` on a volume
+(the provided `docker-compose.yml` maps `./data`):
+
+```ini
+[host_management]
+enabled = true
+; admin_groups = webvirt-admins   ; oidc only; empty = every signed-in user
+```
+
+- **Add host** offers SSH, TCP with SASL, TCP without auth, and the local
+  socket, with a **Test connection** button. A host is saved only if it connects.
+- **SSH:** add Webvirt's public key (shown in the form) to the host's
+  `authorized_keys`, or paste your own passphrase-less private key. Fetch the
+  host key and confirm its fingerprint; a changed key is refused until you
+  confirm the new one.
+- Hosts from `config.ini` stay read-only. UI hosts live in `data/hosts.json`
+  (mode 0600; it holds SASL passwords), next to the SSH key and `known_hosts`.
+- Anyone allowed to manage hosts can make Webvirt connect to any address, so
+  with `mode = none` enable it only on a trusted network.
+
 ## Run it
 
 ### Before you start

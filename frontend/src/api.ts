@@ -10,6 +10,9 @@ import type {
   VmStats,
   VncSession,
   OsEntry,
+  HostForm,
+  HostKeyScan,
+  HostTestResult,
 } from "./types";
 
 export class ApiError extends Error {
@@ -46,7 +49,20 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => req<MeResponse>("/api/me"),
-  hosts: () => req<{ hosts: HostStatus[] }>("/api/hosts"),
+  hosts: () => req<{ hosts: HostStatus[]; can_manage?: boolean }>("/api/hosts"),
+  publicKey: () => req<{ public_key: string }>("/api/admin/public-key"),
+  getHost: (name: string) =>
+    req<Omit<HostForm, "port" | "password" | "private_key"> & { port?: number; own_key: boolean; password_set: boolean }>(
+      `/api/admin/hosts/${encodeURIComponent(name)}`
+    ),
+  scanHost: (address: string, port: string) =>
+    req<HostKeyScan>("/api/admin/scan", { method: "POST", body: JSON.stringify({ address, port }) }),
+  testHost: (form: object) =>
+    req<HostTestResult>("/api/admin/test", { method: "POST", body: JSON.stringify(form) }),
+  saveHost: (form: object, replace: boolean) =>
+    req<HostTestResult>("/api/admin/hosts", { method: "POST", body: JSON.stringify({ ...form, replace }) }),
+  deleteHost: (name: string) =>
+    req<{ ok: boolean }>(`/api/admin/hosts/${encodeURIComponent(name)}`, { method: "DELETE" }),
   vms: (host: string) => req<{ host: string; vms: VmInfo[] }>(`/api/hosts/${encodeURIComponent(host)}/vms`),
   stats: (host: string, vm: string) =>
     req<VmStats>(`/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/stats`),

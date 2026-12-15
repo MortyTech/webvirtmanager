@@ -23,7 +23,10 @@ import subprocess
 import threading
 import time
 from typing import Dict, Optional
+from pathlib import Path
 from urllib.parse import urlparse
+
+from . import host_store
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -59,6 +62,8 @@ def _spawn_tunnel(
     vnc_port: int,
     listen: str,
     key_file: str = "",
+    port: Optional[int] = None,
+    extra: Optional[list] = None,
 ) -> tuple[Optional[subprocess.Popen], int]:
     local_port = _alloc_local_port()
     target_host = listen if listen and listen not in ("0.0.0.0", "::", "*") else "127.0.0.1"
@@ -77,6 +82,9 @@ def _spawn_tunnel(
     if key_file:
         kf = os.path.expanduser(key_file)
         args += ["-i", kf]
+    if port:
+        args += ["-p", str(port)]
+    args += extra or []
     args.append(ssh_target)
     print(
         f"[vnc] spawning ssh tunnel: {ssh_target}  127.0.0.1:{local_port} -> "
@@ -227,7 +235,12 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
         # ssh tunnel to the host (uses the per-host key_file if set, else the
         # default mapped key / ssh-agent).
         ssh_target = _ssh_target(uri)
-        proc, local_port = _spawn_tunnel(ssh_target, vnc_port, listen, key_file)
+        extra = None
+        if hcfg.managed:
+            extra = host_store.ssh_options(Path(hcfg.ssh_dir) / "known_hosts")
+        proc, local_port = _spawn_tunnel(
+            ssh_target, vnc_port, listen, key_file, port=urlparse(uri).port, extra=extra
+        )
         try:
             _probe_vnc_host("127.0.0.1", local_port)
         except Exception as e:
@@ -286,6 +299,13 @@ def _destroy_session(token: str) -> None:
                 proc.kill()
         except Exception:
             pass
+
+
+def drop_host_sessions(host: str) -> None:
+    with _lock:
+        tokens = [t for t, e in _sessions.items() if e["host"] == host]
+    for t in tokens:
+        _destroy_session(t)
 
 
 def _gc_sessions() -> None:

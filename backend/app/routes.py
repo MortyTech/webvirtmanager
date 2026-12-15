@@ -26,7 +26,9 @@ async def healthz():
 
 
 @router.get("/hosts")
-async def list_hosts():
+async def list_hosts(request: Request):
+    from .host_admin import can_manage
+
     cfg = get_config()
     names = list(cfg.hosts.keys())
 
@@ -48,7 +50,11 @@ async def list_hosts():
             return {"host": name, "reachable": False, "error": str(e)}
 
     results = await asyncio.gather(*[_probe(n) for n in names])
-    return {"hosts": results}
+    for r in results:
+        h = cfg.hosts.get(r["host"])
+        r["managed"] = bool(h and h.managed)
+        r.setdefault("uri", h.connection_uri if h else "")
+    return {"hosts": results, "can_manage": can_manage(cfg, request)}
 
 
 @router.get("/hosts/{host}")

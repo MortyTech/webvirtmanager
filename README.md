@@ -13,7 +13,9 @@ A containerized web app that does what `virt-manager` does, but in the browser:
   The app refuses to start if the mode is not set.
 - **Config**: a **single INI file**, no database. Reloadable via `SIGHUP` or
   `POST /api/config/reload`.
-- **One dashboard.** No admin panel, no snapshots/migration/storage/network.
+- **One dashboard.** No admin panel, no snapshots/migration, and no management
+  of storage pools or networks (the new-VM wizard only uses the ones the host
+  already has).
 
 ---
 
@@ -23,6 +25,29 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 - Per-host VM (domain) list with live power state.
 - Per-VM actions: **power on**, **power off** (hard), **soft shutdown** (ACPI),
   **hard reset** (force reboot), **soft reboot** (ACPI), and **open VNC console**.
+- **VM details** (click a VM name): grouped like virt-manager's hardware view —
+  overview, OS/firmware and boot order, CPU, memory, features, clock, disks
+  (with sizes), network cards (with IP addresses from DHCP leases, the guest
+  agent or ARP) and other devices. Passwords are never shown here.
+- **New-VM wizard** (like virt-manager's "New VM"):
+  - **Operating system** from the **libosinfo** database (the same one
+    virt-manager uses, bundled in the image), grouped by vendor; end-of-life
+    systems are hidden unless you ask for them. The OS sets the hardware
+    defaults the way virt-manager does: Q35 or i440FX, VirtIO / SATA / IDE
+    disk bus, NIC model, and for Windows a local-time clock and Hyper-V
+    features.
+  - **Install from** an ISO in a storage pool, an existing disk image (import),
+    PXE, or nothing.
+  - **CPU and memory**: vCPUs, optional **topology** (sockets × cores ×
+    threads) and the **CPU model** — `host-passthrough`, `host-model` or a named
+    model the host supports (from `virsh domcapabilities`). BIOS or UEFI (when
+    the host has OVMF).
+  - **Storage**: a new volume in one of the host's storage pools, an existing
+    volume, or no disk.
+  - **Network**: one of the host's libvirt networks (`virsh net-list`), or none.
+  - **Review** shows the generated XML before anything is created. Nothing is
+    pre-selected, and options the host can't offer (e.g. no storage pools) are
+    greyed out.
 - **XML editor** (`virsh edit`): edit a VM's persistent definition; libvirt's
   error is shown if it rejects the XML, and your text stays in the editor.
 - **Define a new VM from XML** (`virsh define`) — paste or upload a file.
@@ -32,6 +57,10 @@ A containerized web app that does what `virt-manager` does, but in the browser:
   Cumulative counters are returned by the server; **rates are computed
   client-side**, and **the frontend alone controls the polling cadence**
   (minimum 10 s, default 30 s, no server-side scheduler).
+- **Console**: Ctrl+Alt+Del, **Fit** (scaled to the window, follows resizes) or
+  **1:1** (real size, scrolls when the window is smaller), maximize,
+  fullscreen, and **Detach** — the console in its own browser window (allow
+  pop-ups for the Webvirt site).
 - Light and dark theme.
 
 ---
@@ -296,7 +325,12 @@ work when there is no `[auth]` section — `true` means `oidc`, `false` means
   once from the Docker host).
 - **Who can do what:** there are no roles. Everyone who can sign in (or
   everyone, with `mode = none`) has full control: power actions, consoles, and
-  editing or defining any VM XML — like `virsh` as root on those hosts.
+  editing or defining any VM XML, and creating VMs and volumes — like `virsh`
+  as root on those hosts.
+- **New-VM wizard:** disks and ISOs come from the host's **storage pools**, and
+  networks from its **libvirt networks**. A host without an active pool can
+  still get VMs, but only without a disk (define one with `virsh
+  pool-define-as` / `pool-build` / `pool-start` first).
 
 ### With `docker compose`
 
@@ -449,6 +483,12 @@ block aborts startup — the error names the offending `[section]`(s).
 | GET    | `/api/hosts/{host}/vms`                       | VMs (domains) with power state             |
 | GET    | `/api/hosts/{host}/vms/{vm}`                  | Single VM info                             |
 | GET    | `/api/hosts/{host}/vms/{vm}/stats`            | CPU / RAM / Disk / Network counters        |
+| GET    | `/api/hosts/{host}/vms/{vm}/details`          | Parsed VM details (disks, NICs + IPs, devices…) |
+| GET    | `/api/hosts/{host}/resources`                 | What the wizard can use: pools, networks, CPU models, UEFI |
+| GET    | `/api/hosts/{host}/pools/{pool}/volumes`      | Volumes in a storage pool                  |
+| GET    | `/api/osinfo`                                 | Operating systems from libosinfo, with hardware defaults |
+| POST   | `/api/hosts/{host}/vms/preview`               | Validate a wizard spec → generated XML     |
+| POST   | `/api/hosts/{host}/vms`                       | Create a VM from a wizard spec (creates the volume, defines, optionally starts) |
 | POST   | `/api/hosts/{host}/vms/{vm}/{action}`         | `power-on`, `power-off`, `soft-shutdown`, `soft-reboot`, `hard-reset` |
 | GET    | `/api/hosts/{host}/vms/{vm}/xml`              | Persistent XML (`virsh edit`); `?live=1` = live XML (`virsh dumpxml`) |
 | PUT    | `/api/hosts/{host}/vms/{vm}/xml`              | Save edited XML `{xml}` (`virsh edit`)     |
@@ -475,6 +515,9 @@ block aborts startup — the error names the offending `[section]`(s).
 │   │   ├── passwords.py       # scrypt hashing for mode = local
 │   │   ├── hashpw.py          # `python -m app.hashpw` — make a password_hash
 │   │   ├── libvirt_api.py     # connection pool, host/VM/stats/actions, XML, VNC info
+│   │   ├── domain_details.py  # parses domain XML for the VM details view
+│   │   ├── vm_create.py       # new-VM wizard: host resources, validation, XML, create
+│   │   ├── osinfo.py          # libosinfo OS list + virt-manager's hardware defaults
 │   │   ├── vnc_proxy.py       # VNC sessions: SSH tunnel or direct + WS↔TCP pump
 │   │   ├── ssh_agent.py       # loads per-host key_file into an ssh-agent
 │   │   └── routes.py          # REST routes
@@ -484,7 +527,8 @@ block aborts startup — the error names the offending `[section]`(s).
 │   ├── src/
 │   │   ├── App.tsx            # dashboard (hosts sidebar + VM table)
 │   │   ├── api.ts             # typed API client
-│   │   ├── components/        # HostSidebar, VmTable, VmStatsSheet, VncConsole, XmlEditor, DefineVmDialog, UserMenu
+│   │   ├── components/        # HostSidebar, VmTable, VmStatsSheet, VmDetailsDialog, CreateVmWizard,
+│   │   │                      # VncConsole (+ detached window), XmlEditor, DefineVmDialog, UserMenu
 │   │   ├── hooks/usePolling.ts
 │   │   └── components/ui/      # minimal shadcn-style primitives
 │   └── ...

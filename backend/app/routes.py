@@ -274,6 +274,13 @@ async def host_resources(host: str):
     return await _wizard_call(host, vc.host_resources)
 
 
+@router.get("/osinfo")
+async def os_list():
+    """Operating systems from the libosinfo database (as in virt-manager)."""
+    from . import osinfo
+    return {"available": osinfo.available(), "os": await asyncio.to_thread(osinfo.list_os)}
+
+
 @router.get("/hosts/{host}/pools/{pool}/volumes")
 async def pool_volumes(host: str, pool: str):
     from . import vm_create as vc

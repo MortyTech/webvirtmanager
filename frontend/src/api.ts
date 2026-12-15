@@ -9,6 +9,7 @@ import type {
   VmInfo,
   VmStats,
   VncSession,
+  OsEntry,
 } from "./types";
 
 export class ApiError extends Error {
@@ -61,6 +62,7 @@ export const api = {
     ),
   details: (host: string, vm: string) =>
     req<VmDetails>(`/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/details`),
+  osinfo: () => req<{ available: boolean; os: OsEntry[] }>(`/api/osinfo`),
   resources: (host: string) => req<HostResources>(`/api/hosts/${encodeURIComponent(host)}/resources`),
   poolVolumes: (host: string, pool: string) =>
     req<{ volumes: PoolVolume[] }>(

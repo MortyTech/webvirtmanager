@@ -43,6 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libsasl2-2 \
         libsasl2-modules \
         libsasl2-modules-gssapi-mit \
+        osinfo-db \
         libyajl2 \
         openssh-client \
         ca-certificates \

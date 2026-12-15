@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronLeft,
@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/misc";
 import { toast } from "@/components/ui/toast";
 import { api, ApiError } from "@/api";
-import type { HostResources, NewVmSpec, PoolVolume } from "@/types";
+import type { HostResources, NewVmSpec, OsEntry, PoolVolume } from "@/types";
 import { cn, formatBytes } from "@/lib/utils";
 
 const STEPS = [
@@ -100,6 +100,71 @@ function Choice({
 }
 
 // Pick a volume from one of the host's storage pools (virsh pool-list / vol-list).
+/** Searchable list of operating systems from libosinfo, like virt-manager's
+ * "Choose the operating system you are installing" box. */
+function OsPicker({
+  list,
+  value,
+  onChange,
+}: {
+  list: OsEntry[] | null;
+  value: string;
+  onChange: (os: OsEntry) => void;
+}) {
+  const [q, setQ] = useState("");
+  const [eol, setEol] = useState(false);
+  const selected = list?.find((o) => o.id === value);
+  const matches = useMemo(() => {
+    if (!list) return [];
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return list
+      .filter((o) => eol || !o.eol || o.id === value)
+      .filter((o) => {
+        const hay = `${o.name} ${o.id} ${o.aliases.join(" ")} ${o.vendor}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+      .slice(0, 200);
+  }, [list, q, eol, value]);
+
+  if (!list) return <Spinner />;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-3">
+        <Input
+          value={q}
+          placeholder={selected ? selected.name : "Type to search, e.g. ubuntu 24, windows 11, debian"}
+          onChange={(e) => setQ(e.target.value)}
+          className="max-w-md"
+        />
+        <label className="flex items-center gap-2 text-[13px] text-muted-foreground whitespace-nowrap">
+          <input type="checkbox" checked={eol} onChange={(e) => setEol(e.target.checked)} />
+          Include end-of-life operating systems
+        </label>
+      </div>
+      <div className="max-h-56 overflow-auto rounded-md border divide-y">
+        {matches.length === 0 && <p className="px-3 py-2 text-sm text-muted-foreground">No match.</p>}
+        {matches.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => onChange(o)}
+            className={cn(
+              "w-full text-left px-3 py-1.5 text-sm flex items-center justify-between gap-3 hover:bg-muted/60",
+              o.id === value && "bg-primary/10 font-medium",
+            )}
+          >
+            <span>
+              {o.name}
+              {o.eol && <span className="ml-2 text-[12px] text-muted-foreground">(end of life)</span>}
+            </span>
+            <span className="text-[12px] text-muted-foreground font-mono">{o.id}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function PoolVolumePicker({
   host,
   res,
@@ -189,6 +254,7 @@ export function CreateVmWizard({
   const [step, setStep] = useState(0);
   const [spec, setSpec] = useState<NewVmSpec>(defaultSpec);
   const [res, setRes] = useState<HostResources | null>(null);
+  const [osList, setOsList] = useState<OsEntry[] | null>(null);
   const [resErr, setResErr] = useState("");
   const [preview, setPreview] = useState<{ xml: string; volume: string | null } | null>(null);
   const [error, setError] = useState("");
@@ -202,6 +268,11 @@ export function CreateVmWizard({
     setPreview(null);
     setRes(null);
     setResErr("");
+    if (!osList)
+      api
+        .osinfo()
+        .then((r) => setOsList(r.os))
+        .catch(() => setOsList([]));
     api
       .resources(host)
       .then((r) => {
@@ -236,7 +307,7 @@ export function CreateVmWizard({
   function stepProblem(i: number): string {
     if (i === 0) {
       if (!NAME_RE.test(spec.name)) return "Enter a name: letters, digits, '.', '_' or '-'.";
-      if (!spec.os) return "Choose the operating system type.";
+      if (!spec.os) return "Choose the operating system.";
       if (spec.install.type === "iso" && !(spec.install.iso_pool && spec.install.iso_volume))
         return "Choose the installation ISO from a storage pool.";
     }
@@ -305,7 +376,8 @@ export function CreateVmWizard({
   }
 
   const memGiB = spec.memory_mib / 1024;
-  const profile = res?.os_profiles.find((p) => p.id === spec.os);
+  const profile = osList?.find((p) => p.id === spec.os);
+  const hw = profile?.hw;
   const BUS_LABEL: Record<string, string> = { virtio: "VirtIO", scsi: "SCSI (virtio-scsi)", sata: "SATA", ide: "IDE" };
   const selectedPool = res?.pools.find((p) => p.name === spec.disk.pool);
   const rawOnly = !!selectedPool && !["dir", "fs", "netfs"].includes(selectedPool.type);
@@ -325,33 +397,25 @@ export function CreateVmWizard({
           <Input value={spec.name} autoFocus placeholder="my-vm" onChange={(e) => set({ name: e.target.value.trim() })} />
         </Field>
         <Field
-          label="Operating system type"
+          label="Operating system"
           hint={
-            profile
-              ? `Machine type ${profile.machine === "pc" ? "i440FX" : "Q35"} · disk bus ${profile.disk_buses.map((b) => BUS_LABEL[b].split(" ")[0]).join(" / ")} · network ${profile.nic}`
-              : "Sets the machine type and the hardware that makes sense for this OS."
+            profile && hw
+              ? `${profile.name} · machine ${hw.machine === "pc" ? "i440FX" : "Q35"} · disk ${hw.disk_bus} · network ${hw.nic}${hw.windows ? " · local-time clock, Hyper-V" : ""} (from libosinfo)`
+              : "Required, as in virt-manager: it sets the machine type and hardware defaults."
           }
         >
-          <NativeSelect
+          <OsPicker
+            list={osList}
             value={spec.os}
-            onChange={(e) => {
-              const p = res.os_profiles.find((x) => x.id === e.target.value);
+            onChange={(o) =>
               setSpec((s) => ({
                 ...s,
-                os: e.target.value,
-                disk: { ...s.disk, bus: p ? p.disk_buses[0] : s.disk.bus },
-                network: { ...s.network, model: p ? p.nic : s.network.model },
-              }));
-            }}
-            className="max-w-md"
-          >
-            <option value="">Choose…</option>
-            {res.os_profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </NativeSelect>
+                os: o.id,
+                disk: { ...s.disk, bus: o.hw.disk_bus },
+                network: { ...s.network, model: o.hw.nic },
+              }))
+            }
+          />
         </Field>
         <div className="space-y-2">
           <span className="text-sm font-medium">How will the operating system be installed?</span>
@@ -512,7 +576,7 @@ export function CreateVmWizard({
           </div>
         </div>
         <p className="text-[12px] text-muted-foreground">
-          Machine type: {profile?.machine === "pc" ? "i440FX" : "Q35"} (from the OS type).
+          Machine type: {hw?.machine === "pc" ? "i440FX" : "Q35"} (from the operating system).
         </p>
       </div>
     );
@@ -603,9 +667,11 @@ export function CreateVmWizard({
           <Field
             label="Disk bus"
             hint={
-              profile?.windows
+              hw?.windows
                 ? "Windows installers need the VirtIO drivers for VirtIO/SCSI; SATA/IDE work out of the box."
-                : `Buses available for ${profile?.label || "this OS"}${profile?.machine === "pc" ? " (i440FX has IDE)" : " (Q35 has no IDE)"}.`
+                : hw?.machine === "pc"
+                  ? "Machine type i440FX (IDE available)."
+                  : "Machine type Q35 (has no IDE)."
             }
           >
             <NativeSelect
@@ -613,7 +679,7 @@ export function CreateVmWizard({
               onChange={(e) => setDisk({ bus: e.target.value as NewVmSpec["disk"]["bus"] })}
               className="max-w-xs"
             >
-              {(profile?.disk_buses || ["virtio"]).map((b) => (
+              {(hw?.disk_buses || ["virtio"]).map((b) => (
                 <option key={b} value={b}>
                   {BUS_LABEL[b]}
                 </option>
@@ -693,7 +759,7 @@ export function CreateVmWizard({
           {[
             ["Name", spec.name],
             ["Host", host],
-            ["OS type", `${profile?.label || spec.os} · machine ${profile?.machine === "pc" ? "i440FX" : "Q35"}`],
+            ["Operating system", `${profile?.name || spec.os} · machine ${hw?.machine === "pc" ? "i440FX" : "Q35"}`],
             ["Install", installText],
             ["CPU / memory", `${spec.vcpus} vCPU, ${memGiB} GiB`],
             [

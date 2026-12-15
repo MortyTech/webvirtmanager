@@ -180,19 +180,30 @@ export interface HostResources {
   host_cpus: number;
   uefi_available: boolean;
   cpu: { modes: string[]; models: string[]; host_model: string };
-  os_profiles: OsProfile[];
+  hyperv_features: string[];
   pools: { name: string; type: string; active: boolean; path: string; capacity_bytes: number; available_bytes: number }[];
   networks: { name: string; active: boolean; bridge: string }[];
   transport: string;
 }
 
-export interface OsProfile {
-  id: string;
-  label: string;
-  machine: string; // q35 | pc (i440FX)
+export interface OsHardware {
+  machine: "q35" | "pc";
+  disk_bus: "virtio" | "sata" | "scsi" | "ide";
   disk_buses: ("virtio" | "sata" | "scsi" | "ide")[];
   nic: "virtio" | "e1000e" | "e1000" | "rtl8139";
   windows: boolean;
+  clock: string;
+}
+
+export interface OsEntry {
+  id: string; // libosinfo short-id, or "generic"
+  name: string;
+  vendor: string;
+  family: string;
+  release: string;
+  eol: boolean;
+  aliases: string[];
+  hw: OsHardware;
 }
 
 export interface PoolVolume {

@@ -16,26 +16,18 @@ import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import libvirt_api as lv
+from . import osinfo
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 FILE_POOL_TYPES = {"dir", "fs", "netfs"}  # volumes are plain files with an extension
 
 
-# OS types (like virt-manager's OS choice): each sets the machine type, the
-# disk buses that make sense for it (IDE only exists on i440FX) and defaults.
-OS_PROFILES: List[Dict[str, Any]] = [
-    {"id": "linux", "label": "Linux", "machine": "q35",
-     "disk_buses": ["virtio", "scsi", "sata"], "nic": "virtio", "windows": False},
-    {"id": "windows", "label": "Windows (10 / 11 / Server 2016+)", "machine": "q35",
-     "disk_buses": ["sata", "virtio", "scsi"], "nic": "e1000e", "windows": True},
-    {"id": "windows-legacy", "label": "Windows legacy (XP / 7 / Server 2008)", "machine": "pc",
-     "disk_buses": ["ide", "sata", "virtio"], "nic": "e1000", "windows": True},
-    {"id": "generic", "label": "Generic (modern OS)", "machine": "q35",
-     "disk_buses": ["virtio", "scsi", "sata"], "nic": "virtio", "windows": False},
-    {"id": "generic-legacy", "label": "Generic legacy (old OS, i440FX)", "machine": "pc",
-     "disk_buses": ["ide", "sata", "virtio"], "nic": "e1000", "windows": False},
-]
-_PROFILE = {p["id"]: p for p in OS_PROFILES}
+# Hyper-V enlightenments virt-manager turns on for Windows guests
+# (virtinst/domain/features.py _set_hyperv_defaults), if the host offers them.
+ET.register_namespace("libosinfo", "http://libosinfo.org/xmlns/libvirt/domain/1.0")
+
+HYPERV_DEFAULT = ["relaxed", "vapic", "spinlocks", "vpindex", "runtime", "synic",
+                  "stimer", "frequencies", "tlbflush", "ipi", "avic"]
 
 
 class SpecError(ValueError):
@@ -112,6 +104,7 @@ def host_resources(host: str) -> Dict[str, Any]:
         caps = _domain_caps(conn, arch)
         uefi = _uefi_available(caps)
         cpu_opts = _cpu_options(caps)
+        hyperv = [v.text for v in caps.findall("features/hyperv/enum[@name='features']/value")] if caps is not None else []
     transport = lv._host_cfg(host).transport
     return {
         "host": host,
@@ -120,7 +113,7 @@ def host_resources(host: str) -> Dict[str, Any]:
         "host_cpus": int(info[2]),
         "uefi_available": uefi,
         "cpu": cpu_opts,
-        "os_profiles": OS_PROFILES,
+        "hyperv_features": hyperv,
         "pools": sorted(pools, key=lambda p: p["name"]),
         "networks": sorted(networks, key=lambda n: n["name"]),
         "transport": transport,
@@ -191,9 +184,9 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
         errors.append("Memory must be a number.")
 
     s["os"] = _get(spec, "os", "")
-    if s["os"] not in _PROFILE:
-        errors.append("Choose the operating system type.")
-    s["profile"] = _PROFILE.get(s["os"])
+    s["osinfo"] = osinfo.lookup(s["os"]) if s["os"] else None
+    if not s["osinfo"]:
+        errors.append("Choose the operating system.")
 
     s["firmware"] = _get(spec, "firmware", "bios")
     if s["firmware"] not in ("bios", "uefi"):
@@ -215,10 +208,11 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
 
     disk = spec.get("disk") or {}
     s["disk_mode"] = _get(disk, "mode", "none")
-    prof = s.get("profile") or OS_PROFILES[0]
-    s["disk_bus"] = _get(disk, "bus", prof["disk_buses"][0])
-    if s["disk_bus"] not in prof["disk_buses"]:
-        errors.append(f"Disk bus for {prof['label']} must be one of: {', '.join(prof['disk_buses'])}.")
+    hw = s["osinfo"]["hw"] if s["osinfo"] else osinfo.hardware(None)
+    s["disk_bus"] = _get(disk, "bus", hw["disk_bus"])
+    if s["disk_bus"] not in hw["disk_buses"]:
+        machine = "Q35" if hw["machine"] == "q35" else "i440FX"
+        errors.append(f"Disk bus on machine type {machine} must be one of: {', '.join(hw['disk_buses'])}.")
     if s["disk_mode"] == "new":
         pool = next((p for p in res["pools"] if p["name"] == _get(disk, "pool", "")), None)
         if pool is None:
@@ -254,7 +248,7 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
     net = spec.get("network") or {}
     s["net_type"] = _get(net, "type", "none")
     s["net_source"] = _get(net, "source", "")
-    s["net_model"] = _get(net, "model", "virtio")
+    s["net_model"] = _get(net, "model", hw["nic"])
     if s["net_type"] not in ("network", "none"):
         errors.append("Network must be one of this host's libvirt networks, or none.")
     elif s["net_type"] == "network" and s["net_source"] not in {n["name"] for n in res["networks"]}:
@@ -316,6 +310,10 @@ def _sub(parent: ET.Element, tag: str, text: Optional[str] = None, **attrs: str)
 def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
     dom = ET.Element("domain", {"type": "kvm"})
     _sub(dom, "name", s["name"])
+    if s["osinfo"]["uri"]:  # same metadata virt-manager writes
+        md = _sub(dom, "metadata")
+        lo = ET.SubElement(md, "{http://libosinfo.org/xmlns/libvirt/domain/1.0}libosinfo")
+        ET.SubElement(lo, "{http://libosinfo.org/xmlns/libvirt/domain/1.0}os", id=s["osinfo"]["uri"])
     _sub(dom, "memory", str(s["memory_mib"]), unit="MiB")
     _sub(dom, "currentMemory", str(s["memory_mib"]), unit="MiB")
     _sub(dom, "vcpu", str(s["vcpus"]), placement="static")
@@ -325,19 +323,30 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         os_el.set("firmware", "efi")
         fw = _sub(os_el, "firmware")
         _sub(fw, "feature", enabled="no", name="secure-boot")
-    prof = s["profile"]
-    legacy = prof["machine"] == "pc"
-    _sub(os_el, "type", "hvm", arch=res["arch"], machine=prof["machine"])
+    hw = s["osinfo"]["hw"]
+    q35 = hw["machine"] == "q35"
+    _sub(os_el, "type", "hvm", arch=res["arch"], machine=hw["machine"])
 
     feats = _sub(dom, "features")
     _sub(feats, "acpi")
     _sub(feats, "apic")
-    if prof["windows"]:
+    if hw["windows"]:
+        offered = res.get("hyperv_features") or ["relaxed", "vapic", "spinlocks"]
         hv = _sub(feats, "hyperv", mode="custom")
-        _sub(hv, "relaxed", state="on")
-        _sub(hv, "vapic", state="on")
-        _sub(hv, "spinlocks", state="on", retries="8191")
-        _sub(feats, "vmport", state="off")
+        for f in HYPERV_DEFAULT:
+            if f not in offered:
+                continue
+            if f in ("synic", "tlbflush", "ipi") and "vpindex" not in offered:
+                continue
+            if f == "stimer":
+                if "synic" not in offered or "vpindex" not in offered:
+                    continue
+                st = _sub(hv, "stimer", state="on")
+                _sub(st, "direct", state="on")
+            elif f == "spinlocks":
+                _sub(hv, "spinlocks", state="on", retries="8191")
+            else:
+                _sub(hv, f, state="on")
     if s["cpu_mode"] == "host-passthrough":
         cpu = _sub(dom, "cpu", mode="host-passthrough", check="none", migratable="on")
     elif s["cpu_mode"] == "host-model":
@@ -349,12 +358,11 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         t = s["topology"]
         _sub(cpu, "topology", sockets=str(t["sockets"]), dies="1",
              cores=str(t["cores"]), threads=str(t["threads"]))
-    # Windows keeps the hardware clock in local time
-    clock = _sub(dom, "clock", offset="localtime" if prof["windows"] else "utc")
+    clock = _sub(dom, "clock", offset=hw["clock"])  # Windows/Solaris: localtime
     _sub(clock, "timer", name="rtc", tickpolicy="catchup")
     _sub(clock, "timer", name="pit", tickpolicy="delay")
     _sub(clock, "timer", name="hpet", present="no")
-    if prof["windows"]:
+    if hw["windows"]:
         _sub(clock, "timer", name="hypervclock", present="yes")
     _sub(dom, "on_poweroff", "destroy")
     _sub(dom, "on_reboot", "restart")
@@ -398,7 +406,7 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         c = _sub(devs, "disk", type="volume", device="cdrom")
         _sub(c, "driver", name="qemu", type="raw")
         _sub(c, "source", pool=iso["pool"], volume=iso["volume"])
-        cd_bus = "ide" if legacy else "sata"  # i440FX has IDE, Q35 has SATA
+        cd_bus = "sata" if q35 else "ide"  # Q35 has no IDE
         _sub(c, "target", dev=target(cd_bus), bus=cd_bus)
         _sub(c, "readonly")
         _sub(c, "boot", order=boot["cdrom"])
@@ -413,8 +421,10 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         if "net" in boot:
             _sub(i, "boot", order=boot["net"])
 
-    # old guests (XP/7) have no USB 3 driver: give them a USB 1 controller
-    _sub(devs, "controller", type="usb", model="piix3-uhci" if legacy else "qemu-xhci")
+    if hw["usb3"]:
+        _sub(devs, "controller", type="usb", model="qemu-xhci")
+    else:  # libvirt picks the machine's default USB controller
+        _sub(devs, "controller", type="usb", index="0")
     _sub(devs, "input", type="tablet", bus="usb")
     ser = _sub(devs, "serial", type="pty")
     _sub(ser, "target", port="0")
@@ -428,9 +438,12 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
     _sub(devs, "graphics", type="vnc", port="-1", autoport="yes", listen=listen)
     v = _sub(devs, "video")
     _sub(v, "model", type="vga", vram="16384", heads="1", primary="yes")
-    _sub(devs, "memballoon", model="virtio")
-    rng = _sub(devs, "rng", model="virtio")
-    _sub(rng, "backend", "/dev/urandom", model="random")
+    # virtio balloon / rng only when the OS has drivers for them
+    if hw["virtio_balloon"]:
+        _sub(devs, "memballoon", model="virtio")
+    if hw["virtio_rng"]:
+        rng = _sub(devs, "rng", model="virtio")
+        _sub(rng, "backend", "/dev/urandom", model="random")
 
     ET.indent(dom, space="  ")
     return ET.tostring(dom, encoding="unicode") + "\n"

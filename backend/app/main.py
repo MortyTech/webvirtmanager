@@ -17,6 +17,16 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+
+class _ImmutableStatic(StaticFiles):
+    """Vite asset files have a content hash in their name: cache them for good."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code == 200:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
 from .auth import AuthMiddleware, mount_auth_routes, mount_me_route, reset_client
 from .config import get_config, reload_config
 from .routes import router as api_router
@@ -100,7 +110,7 @@ def create_app() -> FastAPI:
     # Static SPA assets (Vite build output → dist/assets, copied into STATIC_DIR)
     assets_dir = Path(STATIC_DIR) / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        app.mount("/assets", _ImmutableStatic(directory=str(assets_dir)), name="assets")
 
     index_html = Path(STATIC_DIR) / "index.html"
 
@@ -115,7 +125,10 @@ def create_app() -> FastAPI:
         if full_path.startswith("api/") or full_path.startswith("vnc/"):
             return JSONResponse({"detail": "not found"}, status_code=404)
         if index_html.exists():
-            return FileResponse(str(index_html), media_type="text/html")
+            # Always revalidate the page, so a new deploy is picked up at once
+            # (it points at the new hashed asset files).
+            return FileResponse(str(index_html), media_type="text/html",
+                                headers={"Cache-Control": "no-cache"})
         # Dev fallback when no frontend build is present.
         return JSONResponse(
             {

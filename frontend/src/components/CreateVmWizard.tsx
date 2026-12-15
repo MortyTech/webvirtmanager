@@ -163,6 +163,7 @@ function PoolVolumePicker({
 function defaultSpec(): NewVmSpec {
   return {
     name: "",
+    os: "",
     vcpus: 2,
     memory_mib: 4096,
     firmware: "bios",
@@ -235,6 +236,7 @@ export function CreateVmWizard({
   function stepProblem(i: number): string {
     if (i === 0) {
       if (!NAME_RE.test(spec.name)) return "Enter a name: letters, digits, '.', '_' or '-'.";
+      if (!spec.os) return "Choose the operating system type.";
       if (spec.install.type === "iso" && !(spec.install.iso_pool && spec.install.iso_volume))
         return "Choose the installation ISO from a storage pool.";
     }
@@ -303,6 +305,8 @@ export function CreateVmWizard({
   }
 
   const memGiB = spec.memory_mib / 1024;
+  const profile = res?.os_profiles.find((p) => p.id === spec.os);
+  const BUS_LABEL: Record<string, string> = { virtio: "VirtIO", scsi: "SCSI (virtio-scsi)", sata: "SATA", ide: "IDE" };
   const selectedPool = res?.pools.find((p) => p.name === spec.disk.pool);
   const rawOnly = !!selectedPool && !["dir", "fs", "netfs"].includes(selectedPool.type);
 
@@ -319,6 +323,35 @@ export function CreateVmWizard({
       <div className="space-y-5">
         <Field label="Name">
           <Input value={spec.name} autoFocus placeholder="my-vm" onChange={(e) => set({ name: e.target.value.trim() })} />
+        </Field>
+        <Field
+          label="Operating system type"
+          hint={
+            profile
+              ? `Machine type ${profile.machine === "pc" ? "i440FX" : "Q35"} · disk bus ${profile.disk_buses.map((b) => BUS_LABEL[b].split(" ")[0]).join(" / ")} · network ${profile.nic}`
+              : "Sets the machine type and the hardware that makes sense for this OS."
+          }
+        >
+          <NativeSelect
+            value={spec.os}
+            onChange={(e) => {
+              const p = res.os_profiles.find((x) => x.id === e.target.value);
+              setSpec((s) => ({
+                ...s,
+                os: e.target.value,
+                disk: { ...s.disk, bus: p ? p.disk_buses[0] : s.disk.bus },
+                network: { ...s.network, model: p ? p.nic : s.network.model },
+              }));
+            }}
+            className="max-w-md"
+          >
+            <option value="">Choose…</option>
+            {res.os_profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </NativeSelect>
         </Field>
         <div className="space-y-2">
           <span className="text-sm font-medium">How will the operating system be installed?</span>
@@ -478,7 +511,9 @@ export function CreateVmWizard({
             />
           </div>
         </div>
-        <p className="text-[12px] text-muted-foreground">Machine type: Q35.</p>
+        <p className="text-[12px] text-muted-foreground">
+          Machine type: {profile?.machine === "pc" ? "i440FX" : "Q35"} (from the OS type).
+        </p>
       </div>
     );
   else if (step === 2)
@@ -565,15 +600,24 @@ export function CreateVmWizard({
         )}
 
         {spec.disk.mode !== "none" && (
-          <Field label="Disk bus" hint="VirtIO is fastest; Windows needs the VirtIO drivers for it.">
+          <Field
+            label="Disk bus"
+            hint={
+              profile?.windows
+                ? "Windows installers need the VirtIO drivers for VirtIO/SCSI; SATA/IDE work out of the box."
+                : `Buses available for ${profile?.label || "this OS"}${profile?.machine === "pc" ? " (i440FX has IDE)" : " (Q35 has no IDE)"}.`
+            }
+          >
             <NativeSelect
               value={spec.disk.bus}
               onChange={(e) => setDisk({ bus: e.target.value as NewVmSpec["disk"]["bus"] })}
               className="max-w-xs"
             >
-              <option value="virtio">VirtIO</option>
-              <option value="scsi">SCSI (virtio-scsi)</option>
-              <option value="sata">SATA</option>
+              {(profile?.disk_buses || ["virtio"]).map((b) => (
+                <option key={b} value={b}>
+                  {BUS_LABEL[b]}
+                </option>
+              ))}
             </NativeSelect>
           </Field>
         )}
@@ -623,6 +667,7 @@ export function CreateVmWizard({
             >
               <option value="virtio">virtio</option>
               <option value="e1000e">e1000e</option>
+              <option value="e1000">e1000</option>
               <option value="rtl8139">rtl8139</option>
             </NativeSelect>
           </Field>
@@ -648,6 +693,7 @@ export function CreateVmWizard({
           {[
             ["Name", spec.name],
             ["Host", host],
+            ["OS type", `${profile?.label || spec.os} · machine ${profile?.machine === "pc" ? "i440FX" : "Q35"}`],
             ["Install", installText],
             ["CPU / memory", `${spec.vcpus} vCPU, ${memGiB} GiB`],
             [

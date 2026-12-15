@@ -180,9 +180,19 @@ export interface HostResources {
   host_cpus: number;
   uefi_available: boolean;
   cpu: { modes: string[]; models: string[]; host_model: string };
+  os_profiles: OsProfile[];
   pools: { name: string; type: string; active: boolean; path: string; capacity_bytes: number; available_bytes: number }[];
   networks: { name: string; active: boolean; bridge: string }[];
   transport: string;
+}
+
+export interface OsProfile {
+  id: string;
+  label: string;
+  machine: string; // q35 | pc (i440FX)
+  disk_buses: ("virtio" | "sata" | "scsi" | "ide")[];
+  nic: "virtio" | "e1000e" | "e1000" | "rtl8139";
+  windows: boolean;
 }
 
 export interface PoolVolume {
@@ -193,6 +203,7 @@ export interface PoolVolume {
 
 export interface NewVmSpec {
   name: string;
+  os: string;
   vcpus: number;
   memory_mib: number;
   firmware: "bios" | "uefi";
@@ -208,8 +219,8 @@ export interface NewVmSpec {
     volume?: string;
     size_gib?: number;
     format?: "qcow2" | "raw";
-    bus: "virtio" | "sata" | "scsi";
+    bus: "virtio" | "sata" | "scsi" | "ide";
   };
-  network: { type: "network" | "none"; source?: string; model: "virtio" | "e1000e" | "rtl8139" };
+  network: { type: "network" | "none"; source?: string; model: "virtio" | "e1000e" | "e1000" | "rtl8139" };
   start: boolean;
 }

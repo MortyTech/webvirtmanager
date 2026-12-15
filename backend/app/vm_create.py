@@ -21,6 +21,23 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 FILE_POOL_TYPES = {"dir", "fs", "netfs"}  # volumes are plain files with an extension
 
 
+# OS types (like virt-manager's OS choice): each sets the machine type, the
+# disk buses that make sense for it (IDE only exists on i440FX) and defaults.
+OS_PROFILES: List[Dict[str, Any]] = [
+    {"id": "linux", "label": "Linux", "machine": "q35",
+     "disk_buses": ["virtio", "scsi", "sata"], "nic": "virtio", "windows": False},
+    {"id": "windows", "label": "Windows (10 / 11 / Server 2016+)", "machine": "q35",
+     "disk_buses": ["sata", "virtio", "scsi"], "nic": "e1000e", "windows": True},
+    {"id": "windows-legacy", "label": "Windows legacy (XP / 7 / Server 2008)", "machine": "pc",
+     "disk_buses": ["ide", "sata", "virtio"], "nic": "e1000", "windows": True},
+    {"id": "generic", "label": "Generic (modern OS)", "machine": "q35",
+     "disk_buses": ["virtio", "scsi", "sata"], "nic": "virtio", "windows": False},
+    {"id": "generic-legacy", "label": "Generic legacy (old OS, i440FX)", "machine": "pc",
+     "disk_buses": ["ide", "sata", "virtio"], "nic": "e1000", "windows": False},
+]
+_PROFILE = {p["id"]: p for p in OS_PROFILES}
+
+
 class SpecError(ValueError):
     """The wizard input is invalid (returned to the user as a 400)."""
 
@@ -103,6 +120,7 @@ def host_resources(host: str) -> Dict[str, Any]:
         "host_cpus": int(info[2]),
         "uefi_available": uefi,
         "cpu": cpu_opts,
+        "os_profiles": OS_PROFILES,
         "pools": sorted(pools, key=lambda p: p["name"]),
         "networks": sorted(networks, key=lambda n: n["name"]),
         "transport": transport,
@@ -172,6 +190,11 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         errors.append("Memory must be a number.")
 
+    s["os"] = _get(spec, "os", "")
+    if s["os"] not in _PROFILE:
+        errors.append("Choose the operating system type.")
+    s["profile"] = _PROFILE.get(s["os"])
+
     s["firmware"] = _get(spec, "firmware", "bios")
     if s["firmware"] not in ("bios", "uefi"):
         errors.append("Firmware must be bios or uefi.")
@@ -192,9 +215,10 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
 
     disk = spec.get("disk") or {}
     s["disk_mode"] = _get(disk, "mode", "none")
-    s["disk_bus"] = _get(disk, "bus", "virtio")
-    if s["disk_bus"] not in ("virtio", "sata", "scsi"):
-        errors.append("Disk bus must be virtio, sata or scsi.")
+    prof = s.get("profile") or OS_PROFILES[0]
+    s["disk_bus"] = _get(disk, "bus", prof["disk_buses"][0])
+    if s["disk_bus"] not in prof["disk_buses"]:
+        errors.append(f"Disk bus for {prof['label']} must be one of: {', '.join(prof['disk_buses'])}.")
     if s["disk_mode"] == "new":
         pool = next((p for p in res["pools"] if p["name"] == _get(disk, "pool", "")), None)
         if pool is None:
@@ -235,8 +259,8 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
         errors.append("Network must be one of this host's libvirt networks, or none.")
     elif s["net_type"] == "network" and s["net_source"] not in {n["name"] for n in res["networks"]}:
         errors.append("Choose one of this host's libvirt networks.")
-    if s["net_model"] not in ("virtio", "e1000e", "rtl8139"):
-        errors.append("NIC model must be virtio, e1000e or rtl8139.")
+    if s["net_model"] not in ("virtio", "e1000e", "e1000", "rtl8139"):
+        errors.append("NIC model must be virtio, e1000e, e1000 or rtl8139.")
 
     if s["install"] == "import" and s["disk_mode"] != "existing":
         errors.append("'Import existing disk' needs an existing disk (Storage step).")
@@ -301,11 +325,19 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         os_el.set("firmware", "efi")
         fw = _sub(os_el, "firmware")
         _sub(fw, "feature", enabled="no", name="secure-boot")
-    _sub(os_el, "type", "hvm", arch=res["arch"], machine="q35")
+    prof = s["profile"]
+    legacy = prof["machine"] == "pc"
+    _sub(os_el, "type", "hvm", arch=res["arch"], machine=prof["machine"])
 
     feats = _sub(dom, "features")
     _sub(feats, "acpi")
     _sub(feats, "apic")
+    if prof["windows"]:
+        hv = _sub(feats, "hyperv", mode="custom")
+        _sub(hv, "relaxed", state="on")
+        _sub(hv, "vapic", state="on")
+        _sub(hv, "spinlocks", state="on", retries="8191")
+        _sub(feats, "vmport", state="off")
     if s["cpu_mode"] == "host-passthrough":
         cpu = _sub(dom, "cpu", mode="host-passthrough", check="none", migratable="on")
     elif s["cpu_mode"] == "host-model":
@@ -317,10 +349,13 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         t = s["topology"]
         _sub(cpu, "topology", sockets=str(t["sockets"]), dies="1",
              cores=str(t["cores"]), threads=str(t["threads"]))
-    clock = _sub(dom, "clock", offset="utc")
+    # Windows keeps the hardware clock in local time
+    clock = _sub(dom, "clock", offset="localtime" if prof["windows"] else "utc")
     _sub(clock, "timer", name="rtc", tickpolicy="catchup")
     _sub(clock, "timer", name="pit", tickpolicy="delay")
     _sub(clock, "timer", name="hpet", present="no")
+    if prof["windows"]:
+        _sub(clock, "timer", name="hypervclock", present="yes")
     _sub(dom, "on_poweroff", "destroy")
     _sub(dom, "on_reboot", "restart")
     _sub(dom, "on_crash", "destroy")
@@ -334,8 +369,9 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
     order = {"iso": ["cdrom", "disk"], "pxe": ["net", "disk"]}.get(s["install"], ["disk"])
     boot = {k: str(i + 1) for i, k in enumerate(order)}
 
-    letters = {"virtio": iter("abcdefghijklmnop"), "sata": iter("abcdefghijklmnop"), "scsi": iter("abcdefghijklmnop")}
-    prefix = {"virtio": "vd", "sata": "sd", "scsi": "sd"}
+    letters = {"virtio": iter("abcdefghijklmnop"), "sata": iter("abcdefghijklmnop"),
+               "ide": iter("abcd")}
+    prefix = {"virtio": "vd", "sata": "sd", "scsi": "sd", "ide": "hd"}
 
     def target(bus: str) -> str:
         # sata and scsi share the "sd" names, so they share one counter
@@ -362,7 +398,8 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         c = _sub(devs, "disk", type="volume", device="cdrom")
         _sub(c, "driver", name="qemu", type="raw")
         _sub(c, "source", pool=iso["pool"], volume=iso["volume"])
-        _sub(c, "target", dev=target("sata"), bus="sata")
+        cd_bus = "ide" if legacy else "sata"  # i440FX has IDE, Q35 has SATA
+        _sub(c, "target", dev=target(cd_bus), bus=cd_bus)
         _sub(c, "readonly")
         _sub(c, "boot", order=boot["cdrom"])
 
@@ -376,7 +413,8 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
         if "net" in boot:
             _sub(i, "boot", order=boot["net"])
 
-    _sub(devs, "controller", type="usb", model="qemu-xhci")
+    # old guests (XP/7) have no USB 3 driver: give them a USB 1 controller
+    _sub(devs, "controller", type="usb", model="piix3-uhci" if legacy else "qemu-xhci")
     _sub(devs, "input", type="tablet", bus="usb")
     ser = _sub(devs, "serial", type="pty")
     _sub(ser, "target", port="0")

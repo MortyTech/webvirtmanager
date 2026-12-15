@@ -61,14 +61,28 @@ export function VmStatsSheet({
     enabled: open && !!vm,
   });
 
+  // Rates need two samples. After the first (baseline) sample, take a second
+  // one shortly after, so rates show right away instead of after a full interval.
+  const QUICK_SAMPLE_MS = 2000;
+  const quickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (quickTimer.current) clearTimeout(quickTimer.current);
+    },
+    [],
+  );
+
   // Compute per-interval rates as deltas of cumulative counters (T1 -> T2).
-  // On the first sample we just store the baseline; rates appear from the 2nd.
   useEffect(() => {
     if (!data) return;
     const now = Date.now();
     const prev = prevRef.current;
     prevRef.current = { stats: data, t: now };
-    if (!prev) return;
+    if (!prev) {
+      if (quickTimer.current) clearTimeout(quickTimer.current);
+      quickTimer.current = setTimeout(refresh, QUICK_SAMPLE_MS);
+      return;
+    }
 
     const dt = (now - prev.t) / 1000;
     if (dt <= 0) return;
@@ -107,11 +121,13 @@ export function VmStatsSheet({
     setLatest({ cpuPct, netRx, netTx, perDisk, agg });
   }, [data]);
 
-  // Reset when switching VM
+  // Start fresh when the window opens or the VM changes (an old baseline from
+  // a previous opening would give misleading averages).
   useEffect(() => {
     prevRef.current = null;
     setLatest(null);
-  }, [vm?.name]);
+    if (!open && quickTimer.current) clearTimeout(quickTimer.current);
+  }, [vm?.name, open]);
 
   // Memory "used": prefer RSS (resident), fall back to balloon actual-unused,
   // then dom.info()'s current memory.
@@ -276,7 +292,7 @@ export function VmStatsSheet({
               <div className="text-[13px] text-muted-foreground">
                 Rates computed as <code className="font-mono">(counter_T2 − counter_T1) / interval</code> from libvirt
                 cumulative counters (dom.info / memoryStats / blockStats / interfaceStats).
-                {!latest && " First sample establishes the baseline — values appear after the next poll."}
+                {!latest && " Measuring… rates appear in a couple of seconds."}
               </div>
             </div>
           )}

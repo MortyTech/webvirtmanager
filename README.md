@@ -118,13 +118,6 @@ mode = ssh
 - **Public client**: Authorization Code + **PKCE (S256)**; no secret anywhere.
 - **State** is validated (CSRF); for public clients the **PKCE `code_verifier`**
   is stored server-side (keyed by `state`) and sent in the token exchange.
-
-#### What `redirect_url` and `backend_logout_url` are, and what to put in them
-
-`redirect_url` and `backend_logout_url` are **just example hostnames** in this file
-(`webvirt.example.com`, `keycloak.example.com`) — replace them with the real
-addresses of **your** Webvirt instance and **your** IdP.
-
 - **State is bound to the browser** with a short-lived `HttpOnly` cookie, so a
   callback started in another browser is rejected (login CSRF).
 - **The ID token is verified**: signature against the IdP's JWKS (`jwks_uri`
@@ -135,6 +128,13 @@ addresses of **your** Webvirt instance and **your** IdP.
 - **Login errors are generic in the browser** ("Sign-in failed" / "Access
   denied", without IdP error text or the allowed group names). The details are
   in the container log: `[auth] OIDC login FAILED: ...` and `[auth] DENY ...`.
+
+#### What `redirect_url` and `backend_logout_url` are, and what to put in them
+
+`redirect_url` and `backend_logout_url` are **just example hostnames** in this file
+(`webvirt.example.com`, `keycloak.example.com`) — replace them with the real
+addresses of **your** Webvirt instance and **your** IdP.
+
 - **`redirect_url`** — the exact URL the IdP redirects the browser back to after
   login. It is the public address users hit Webvirt at, with the fixed
   `/oauth2/callback` path, and it **must match byte-for-byte** the redirect URI

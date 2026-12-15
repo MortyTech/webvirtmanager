@@ -306,25 +306,8 @@ export function CreateVmWizard({
   const selectedPool = res?.pools.find((p) => p.name === spec.disk.pool);
   const rawOnly = !!selectedPool && !["dir", "fs", "netfs"].includes(selectedPool.type);
 
-  const noPools = !!res && !res.pools.some((p) => p.active);
-
   let body: ReactNode = null;
-  if (noPools)
-    body = (
-      <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-5 space-y-2">
-        <p className="text-sm font-medium">This host has no storage pools</p>
-        <p className="text-sm text-muted-foreground">
-          A new VM needs a storage pool for its disk and installation media. Define and start a pool on{" "}
-          <span className="font-medium text-foreground">{host}</span> first, for example:
-        </p>
-        <pre className="text-[12px] rounded-md bg-muted/50 px-3 py-2 overflow-auto">
-{`virsh pool-define-as images dir --target /var/lib/libvirt/images
-virsh pool-build images && virsh pool-start images && virsh pool-autostart images`}
-        </pre>
-        <p className="text-sm text-muted-foreground">Then open the wizard again.</p>
-      </div>
-    );
-  else if (resErr) body = <p className="text-sm text-destructive">Could not read this host's resources: {resErr}</p>;
+  if (resErr) body = <p className="text-sm text-destructive">Could not read this host's resources: {resErr}</p>;
   else if (!res)
     body = (
       <div className="h-full flex items-center justify-center">
@@ -524,6 +507,14 @@ virsh pool-build images && virsh pool-start images && virsh pool-autostart image
             desc="E.g. a live ISO."
           />
         </div>
+
+        {!res.pools.some((p) => p.active) && (
+          <p className="text-[12px] text-muted-foreground">
+            This host has no active storage pools, so only "No disk" is possible. To add disks, define and
+            start a pool on the host (for example <span className="font-mono">virsh pool-define-as images dir
+            --target /var/lib/libvirt/images</span>, then pool-build and pool-start).
+          </p>
+        )}
 
         {spec.disk.mode === "new" && (
           <div className="grid grid-cols-3 gap-4">
@@ -748,7 +739,7 @@ virsh pool-build images && virsh pool-start images && virsh pool-autostart image
                   <ChevronLeft className="h-4 w-4 mr-1" /> Back
                 </Button>
                 {step < 4 ? (
-                  <Button size="sm" disabled={!res || noPools || busy} onClick={next}>
+                  <Button size="sm" disabled={!res || busy} onClick={next}>
                     {busy ? <Spinner className="h-4 w-4 mr-1" /> : null}
                     Next <ChevronRight className="h-4 w-4 ml-1" />
                   </Button>

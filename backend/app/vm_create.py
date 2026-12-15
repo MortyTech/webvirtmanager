@@ -151,11 +151,6 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
     errors: List[str] = []
     s: Dict[str, Any] = {}
     active_pools = {p["name"] for p in res["pools"] if p["active"]}
-    if not active_pools:
-        raise SpecError(
-            "This host has no active storage pools. Define and start a storage pool "
-            "on the host first (virsh pool-define-as / pool-start)."
-        )
 
     def _pool_ok(name: str) -> bool:
         return name in active_pools

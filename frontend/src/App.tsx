@@ -165,16 +165,16 @@ export default function App() {
             </div>
             <div className="leading-tight">
               <div className="font-semibold text-sm">Webvirt</div>
-              <div className="text-[12px] text-muted-foreground -mt-0.5">web virt-manager</div>
+              <div className="text-[13px] text-muted-foreground -mt-0.5">web virt-manager</div>
             </div>
           </div>
 
           {me?.auth_enabled ? (
-            <Badge variant="secondary" className="hidden sm:inline-flex text-[11px] gap-1 ml-1">
+            <Badge variant="secondary" className="hidden sm:inline-flex text-[12px] gap-1 ml-1">
               <ShieldCheck className="h-3 w-3" /> {me.auth_mode === "local" ? "local login" : "OIDC"}
             </Badge>
           ) : (
-            <Badge variant="secondary" className="hidden sm:inline-flex text-[11px] gap-1 ml-1">
+            <Badge variant="secondary" className="hidden sm:inline-flex text-[12px] gap-1 ml-1">
               <Server className="h-3 w-3" /> no-auth
             </Badge>
           )}
@@ -190,7 +190,7 @@ export default function App() {
       </header>
 
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 py-4">
-        <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+        <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
           <HostSidebar
             hosts={hosts}
             selected={selectedHost}
@@ -221,7 +221,7 @@ export default function App() {
       </main>
 
       <footer className="mt-auto border-t bg-background">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-[13px] text-muted-foreground">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-[14px] text-muted-foreground">
           <div className="flex items-center gap-2">
             <MonitorPlay className="h-3.5 w-3.5 text-emerald-600" />
             <span>Webvirt — manage your KVM virtual machines from the browser</span>

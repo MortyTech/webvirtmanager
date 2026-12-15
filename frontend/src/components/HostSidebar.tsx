@@ -19,7 +19,7 @@ export function HostSidebar({
       <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2 text-sm">
           <Server className="h-4 w-4" /> Hosts
-          <Badge variant="secondary" className="ml-auto text-[11px]">
+          <Badge variant="secondary" className="ml-auto text-[12px]">
             {reachable}/{hosts.length}
           </Badge>
         </CardTitle>
@@ -52,14 +52,14 @@ export function HostSidebar({
                     )}
                   />
                 </div>
-                <div className="mt-1 text-[12px] text-muted-foreground truncate">{h.uri}</div>
+                <div className="mt-1 text-[13px] text-muted-foreground truncate">{h.uri}</div>
                 {h.reachable ? (
-                  <div className="mt-1 text-[12px] text-muted-foreground">
+                  <div className="mt-1 text-[13px] text-muted-foreground">
                     {h.cpus} vCPU · {h.memory_kib ? formatKiB(h.memory_kib) : "?"} ·{" "}
                     {h.total_vms ?? 0} VMs
                   </div>
                 ) : (
-                  <div className="mt-1 text-[12px] text-muted-foreground truncate">
+                  <div className="mt-1 text-[13px] text-muted-foreground truncate">
                     {h.error || "unreachable"}
                   </div>
                 )}

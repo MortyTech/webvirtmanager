@@ -149,7 +149,7 @@ export function VmStatsSheet({
               ))}
             </SelectContent>
           </Select>
-          <span className="text-[12px] text-muted-foreground">
+          <span className="text-[13px] text-muted-foreground">
             minimum 10s · default 30s · rates are per-interval deltas
           </span>
           <button onClick={refresh} className="ml-auto text-xs text-emerald-600 hover:underline">
@@ -202,7 +202,7 @@ export function VmStatsSheet({
 
               {/* Disk I/O — 4 metrics (IOPS read/write, throughput read/write) */}
               <div>
-                <div className="text-[12px] font-medium text-muted-foreground uppercase tracking-wide mb-2">
+                <div className="text-[13px] font-medium text-muted-foreground uppercase tracking-wide mb-2">
                   Disk I/O{latest && latest.perDisk.length > 1 ? ` · aggregated (${latest.perDisk.length} disks)` : ""}
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -273,7 +273,7 @@ export function VmStatsSheet({
 
               <Separator />
 
-              <div className="text-[12px] text-muted-foreground">
+              <div className="text-[13px] text-muted-foreground">
                 Rates computed as <code className="font-mono">(counter_T2 − counter_T1) / interval</code> from libvirt
                 cumulative counters (dom.info / memoryStats / blockStats / interfaceStats).
                 {!latest && " First sample establishes the baseline — values appear after the next poll."}

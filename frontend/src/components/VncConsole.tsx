@@ -265,7 +265,7 @@ export function VncConsole({
           )}
           {/* subtle hint when connected + fullscreen available */}
           {connected && (
-            <div className="pointer-events-none absolute bottom-2 right-2 text-[11px] text-zinc-500 bg-black/40 px-1.5 py-0.5 rounded">
+            <div className="pointer-events-none absolute bottom-2 right-2 text-[12px] text-zinc-500 bg-black/40 px-1.5 py-0.5 rounded">
               Esc to exit fullscreen
             </div>
           )}

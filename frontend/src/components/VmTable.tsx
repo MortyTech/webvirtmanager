@@ -106,7 +106,7 @@ export function VmTable({
             <span>{host?.host ?? "—"}</span>
             <Badge
               className={cn(
-                "text-[11px]",
+                "text-[12px]",
                 reachable
                   ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600"
                   : "border-zinc-400/40 bg-zinc-400/10 text-zinc-500"
@@ -143,7 +143,7 @@ export function VmTable({
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse">
               <thead>
-                <tr className="border-b border-border text-[12px] font-medium text-muted-foreground uppercase tracking-wide">
+                <tr className="border-b border-border text-[13px] font-medium text-muted-foreground uppercase tracking-wide">
                   <th className="text-left font-medium px-4 py-2 align-middle">
                     <button
                       onClick={() => toggleSort("name")}

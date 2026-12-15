@@ -97,13 +97,20 @@ talks to every hypervisor through libvirt.
  Browser                  │  FastAPI (uvicorn, 1 worker)                      │
  ┌──────────────────┐     │                                                   │
  │ React SPA        │─────┼─▶ auth middleware ([auth] mode: oidc|local|none)  │
- │ noVNC client     │ HTTP│     ├─ /            static React build            │
- └──────────────────┘  +WS│     ├─ /api/*       REST: hosts, VMs, actions,    │
-                          │     │               stats, XML                    │
-                          │     ├─ /login …     OIDC or local sign-in         │
-                          │     └─ /vnc/ws/{t}  WebSocket ⇄ TCP pump          │
+ │ noVNC client     │ HTTP│     ├─ /             static React build           │
+ └──────────────────┘  +WS│     ├─ /api/*        REST: hosts, VMs, actions,   │
+                          │     │                stats, details, XML,         │
+                          │     │                new-VM wizard                │
+                          │     ├─ /api/admin/*  add/edit/remove hosts        │
+                          │     ├─ /login …      OIDC or local sign-in        │
+                          │     └─ /vnc/ws/{t}   WebSocket ⇄ TCP pump         │
                           │                                                   │
                           │  libvirt-python ── one connection per host        │
+                          │  osinfo-db      ── OS list for the wizard         │
+                          │                                                   │
+                          │  config.ini (read-only) ── hosts, auth, VNC       │
+                          │  data/ (optional)       ── UI hosts, SSH key,     │
+                          │                            known_hosts            │
                           └────────┬─────────────────────┬────────────────────┘
                                    │ libvirt RPC         │ VNC (RFB)
                                    ▼                     ▼
@@ -112,13 +119,19 @@ talks to every hypervisor through libvirt.
 
 ### Connecting to libvirt
 
-Each `[host]` section in `config.ini` picks one transport:
+Every host (a `[section]` in `config.ini`, or one added in the UI) uses one transport:
 
 | `connection_uri`  | `auth_type`      | How it connects |
 |-------------------|------------------|-----------------|
 | `qemu+ssh://…`    | `ssh_key`        | libvirt runs `ssh` to the host. The key comes from the mounted `~/.ssh`, or from `key_file` (loaded into an in-container ssh-agent). The host key must be in `known_hosts`. |
 | `qemu+tcp://…`    | `sasl` or `none` | libvirt's TCP port (16509). `sasl` sends `username` / `password` from the config. |
 | `qemu:///system`  | `none`           | The local libvirt socket — Webvirt runs **on the hypervisor itself** (mount `/run/libvirt`, use `network_mode: host`). |
+
+For SSH hosts added in the UI, the key and `known_hosts` come from `data/`
+instead of `~/.ssh` (see [Adding hosts in the web UI](#adding-hosts-in-the-web-ui)).
+
+The browser builds the **All VMs** view by asking each reachable host for its
+VM list; there is no separate backend aggregation.
 
 Connections are opened on first use, kept in a pool (one per host) and
 re-opened if they drop.

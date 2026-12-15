@@ -1,9 +1,12 @@
 """
-Authentication: session store, signed cookie, conditional auth middleware,
-and the OIDC routes (/login, /oauth2/callback, /logout, /api/me).
+Authentication: session store, signed cookie, auth middleware, and the login
+routes (/login, /oauth2/callback, /logout, /api/me).
 
-When OIDC is disabled (enabled = false) the middleware is not registered at all,
-no OIDC routes are mounted, and the app serves everything unauthenticated.
+The mode comes from config ([auth] mode, checked on every request so a config
+reload takes effect without a restart):
+  - oidc : /login redirects to the IdP (Authorization Code, PKCE for public clients)
+  - local: /login shows a form for the single username/password in config.ini
+  - none : no authentication at all
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
 
 from .config import get_config
+from .passwords import verify_password
 from .oidc import OidcClient, TokenSet, gen_code_verifier, gen_state
 
 COOKIE_NAME = "webvirt_sid"
@@ -31,6 +35,7 @@ SESSION_TTL = 8 * 3600  # idle timeout
 class Session:
     sid: str
     username: str
+    kind: str = "oidc"  # "oidc" | "local"
     groups: list = field(default_factory=list)
     tokens: Optional[TokenSet] = None
     created_at: float = field(default_factory=time.time)
@@ -65,9 +70,9 @@ class SessionStore:
                 self._pending.pop(k, None)
 
     # ---- sessions --------------------------------------------------
-    def create(self, username: str, groups: list, tokens: TokenSet) -> Session:
+    def create(self, username: str, groups: list, tokens: Optional[TokenSet], kind: str = "oidc") -> Session:
         sid = secrets.token_urlsafe(32)
-        s = Session(sid=sid, username=username, groups=groups, tokens=tokens)
+        s = Session(sid=sid, username=username, kind=kind, groups=groups, tokens=tokens)
         with self._lock:
             self._sessions[sid] = s
         return s
@@ -93,6 +98,10 @@ class SessionStore:
         with self._lock:
             self._sessions.pop(sid, None)
 
+    def destroy_all(self) -> None:
+        with self._lock:
+            self._sessions.clear()
+
 
 store = SessionStore()
 
@@ -107,9 +116,6 @@ def _secret() -> bytes:
     return _FALLBACK_SECRET
 
 
-import os as _os  # noqa
-
-_FallbackGen = secrets.SystemRandom()
 _FALLBACK_SECRET = secrets.token_urlsafe(48).encode("utf-8")  # regenerated each process start
 
 
@@ -130,9 +136,18 @@ def _verify(value: str) -> Optional[str]:
     return None
 
 
-def set_session_cookie(resp: Response, sid: str) -> None:
+def _is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    return request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+
+
+def set_session_cookie(resp: Response, sid: str, request: Request) -> None:
     cfg = get_config()
-    secure = cfg.oidc.redirect_url.lower().startswith("https://") if cfg.oidc.enabled else False
+    if cfg.auth.mode == "oidc":
+        secure = cfg.oidc.redirect_url.lower().startswith("https://")
+    else:
+        secure = _is_https(request)
     resp.set_cookie(
         COOKIE_NAME,
         _sign(sid),
@@ -153,7 +168,12 @@ def current_session(request: Request) -> Optional[Session]:
     sid = _verify(val) if val else None
     if not sid:
         return None
-    return store.get(sid)
+    s = store.get(sid)
+    # A session from another auth mode (after a config reload) is not valid.
+    if s is not None and s.kind != get_config().auth.mode:
+        store.destroy(s.sid)
+        return None
+    return s
 
 
 # ---- middleware -------------------------------------------------------------
@@ -171,6 +191,8 @@ def _is_public(path: str) -> bool:
 
 def ensure_fresh(session: Session, client: OidcClient) -> bool:
     """Refresh the access token if it's expired. Returns False if refresh failed."""
+    if session.kind == "local":
+        return True
     if not session.tokens:
         return False
     if not session.tokens.access_token_expired():
@@ -192,7 +214,7 @@ def ensure_fresh(session: Session, client: OidcClient) -> bool:
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
-    """Protects every non-public route when OIDC is enabled.
+    """Protects every non-public route unless auth mode is "none".
 
     - API paths (/api/...) → 401 JSON if unauthenticated.
     - Browser paths → 302 redirect to /login (which 302s to the IdP).
@@ -201,7 +223,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: StarletteRequest, call_next):
         cfg = get_config()
-        if not cfg.oidc.enabled:
+        if cfg.auth.mode == "none":
             return await call_next(request)
 
         path = request.url.path
@@ -212,7 +234,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         session = current_session(request)
-        if session is not None:
+        if session is not None and session.kind == "oidc":
             client = _get_client()
             if not ensure_fresh(session, client):
                 store.destroy(session.sid)
@@ -248,6 +270,105 @@ def reset_client() -> None:
     global _client
     with _client_lock:
         _client = None
+
+
+# ---- local login: rate limiting, form, page ---------------------------------
+
+class LoginLimiter:
+    """Locks an IP out for LOCK_SECONDS after MAX_FAILS failures in WINDOW seconds."""
+
+    MAX_FAILS = 5
+    WINDOW = 300
+    LOCK_SECONDS = 300
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fails: Dict[str, list] = {}
+        self._locked_until: Dict[str, float] = {}
+
+    def blocked_for(self, ip: str) -> int:
+        with self._lock:
+            until = self._locked_until.get(ip, 0)
+            left = int(until - time.time())
+            if left <= 0:
+                self._locked_until.pop(ip, None)
+                return 0
+            return left
+
+    def fail(self, ip: str) -> None:
+        now = time.time()
+        with self._lock:
+            if len(self._fails) > 10000:  # bound memory under a spray of IPs
+                self._fails.clear()
+            recent = [t for t in self._fails.get(ip, []) if now - t < self.WINDOW]
+            recent.append(now)
+            if len(recent) >= self.MAX_FAILS:
+                self._locked_until[ip] = now + self.LOCK_SECONDS
+                recent = []
+                print(f"[auth] local login LOCKED ip={ip} for {self.LOCK_SECONDS}s", flush=True)
+            self._fails[ip] = recent
+
+    def reset(self, ip: str) -> None:
+        with self._lock:
+            self._fails.pop(ip, None)
+
+
+limiter = LoginLimiter()
+
+
+async def _read_form(request: Request) -> Dict[str, str]:
+    """Parse an application/x-www-form-urlencoded body (no python-multipart needed)."""
+    from urllib.parse import parse_qs
+
+    body = await request.body()
+    if len(body) > 8192:
+        return {}
+    data = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
+    return {k: v[0] for k, v in data.items() if v}
+
+
+_PAGE_STYLE = """
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background:#0b0b0c; color:#e5e7eb; margin:0;
+         display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .box { width:100%; max-width:360px; margin:24px; padding:32px; border:1px solid #27272a;
+         border-radius:14px; background:#141416; box-shadow:0 10px 40px rgba(0,0,0,.5); }
+  h1 { font-size:18px; margin:0 0 20px; }
+  label { display:block; font-size:13px; color:#a1a1aa; margin:0 0 6px; }
+  input { width:100%; box-sizing:border-box; padding:9px 11px; margin:0 0 14px;
+          border:1px solid #3f3f46; border-radius:8px; background:#0b0b0c; color:#e5e7eb;
+          font-size:14px; }
+  input:focus { outline:2px solid #34d399; outline-offset:0; border-color:transparent; }
+  button { width:100%; padding:10px; border:0; border-radius:8px; background:#059669;
+           color:#fff; font-weight:600; font-size:14px; cursor:pointer; }
+  button:hover { background:#047857; }
+  .err { color:#f87171; font-size:13px; margin:0 0 14px; }
+"""
+
+
+def _local_login_page(error: str = "", status: int = 200) -> HTMLResponse:
+    import html as _html
+
+    err = f'<p class="err" role="alert">{_html.escape(error)}</p>' if error else ""
+    body = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Sign in — Webvirt</title>
+<style>{_PAGE_STYLE}</style></head>
+<body><form class="box" method="post" action="/login">
+  <h1>Sign in to Webvirt</h1>
+  {err}
+  <label for="u">Username</label>
+  <input id="u" name="username" autocomplete="username" required autofocus/>
+  <label for="p">Password</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required/>
+  <button type="submit">Sign in</button>
+</form></body></html>"""
+    return HTMLResponse(
+        status_code=status,
+        content=body,
+        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
+    )
 
 
 # ---- routes ----------------------------------------------------------------
@@ -287,16 +408,18 @@ def mount_me_route(app: FastAPI) -> None:
     @app.get("/api/me")
     async def me(request: Request):
         cfg = get_config()
-        if not cfg.oidc.enabled:
-            return {"auth_enabled": False, "username": "anonymous", "groups": []}
+        mode = cfg.auth.mode
+        if mode == "none":
+            return {"auth_enabled": False, "auth_mode": mode, "username": "anonymous", "groups": []}
         session = current_session(request)
         if not session:
             return JSONResponse(
-                {"auth_enabled": True, "detail": "unauthenticated"},
+                {"auth_enabled": True, "auth_mode": mode, "detail": "unauthenticated"},
                 status_code=401,
             )
         return {
             "auth_enabled": True,
+            "auth_mode": mode,
             "username": session.username,
             "groups": session.groups,
             "token_expires_at": session.tokens.expires_at if session.tokens else None,
@@ -304,16 +427,20 @@ def mount_me_route(app: FastAPI) -> None:
 
 
 def mount_auth_routes(app: FastAPI) -> None:
-    """Register /login, /oauth2/callback, /logout.
+    """Register /login (GET + POST), /oauth2/callback, /logout.
 
-    Only called when OIDC is enabled.
+    Always registered; each route checks the current auth mode.
     """
 
     @app.get("/login")
     async def login(request: Request):
         cfg = get_config()
-        if not cfg.oidc.enabled:
+        if cfg.auth.mode == "none":
             return RedirectResponse("/", status_code=302)
+        if cfg.auth.mode == "local":
+            if current_session(request):
+                return RedirectResponse("/", status_code=302)
+            return _local_login_page()
         client = _get_client()
         state = gen_state()
         verifier = gen_code_verifier() if cfg.oidc.is_public else None
@@ -321,9 +448,41 @@ def mount_auth_routes(app: FastAPI) -> None:
         url = client.build_auth_url(state, verifier)
         return RedirectResponse(url, status_code=302)
 
+    @app.post("/login")
+    async def login_post(request: Request):
+        cfg = get_config()
+        if cfg.auth.mode != "local":
+            return RedirectResponse("/login", status_code=303)
+        ip = request.client.host if request.client else "?"
+        wait = limiter.blocked_for(ip)
+        if wait:
+            return _local_login_page(
+                f"Too many failed attempts. Try again in {wait // 60 + 1} minute(s).", 429
+            )
+        form = await _read_form(request)
+        username = form.get("username", "")
+        password = form.get("password", "")
+        user_ok = hmac.compare_digest(
+            username.encode("utf-8"), cfg.auth.local_username.encode("utf-8")
+        )
+        # Always run the (slow) hash check so timing doesn't reveal the username.
+        pw_ok = verify_password(password, cfg.auth.local_password_hash)
+        if not (user_ok and pw_ok):
+            limiter.fail(ip)
+            print(f"[auth] local login FAILED user={username[:64]!r} ip={ip}", flush=True)
+            return _local_login_page("Invalid username or password.", 401)
+        limiter.reset(ip)
+        print(f"[auth] local login ok user={username!r} ip={ip}", flush=True)
+        session = store.create(cfg.auth.local_username, [], None, kind="local")
+        resp = RedirectResponse("/", status_code=303)
+        set_session_cookie(resp, session.sid, request)
+        return resp
+
     @app.get("/oauth2/callback")
     async def callback(request: Request, code: str = "", state: str = "", error: str = "", error_description: str = ""):
         cfg = get_config()
+        if cfg.auth.mode != "oidc":
+            return RedirectResponse("/login", status_code=302)
         if error:
             return JSONResponse(
                 {"detail": f"OIDC error: {error} - {error_description}"},
@@ -374,18 +533,25 @@ def mount_auth_routes(app: FastAPI) -> None:
                     f"Allowed: {', '.join(allowed)}."
                 )
 
-        session = store.create(username, groups, tokens)
+        session = store.create(username, groups, tokens, kind="oidc")
         resp = RedirectResponse("/", status_code=302)
-        set_session_cookie(resp, session.sid)
+        set_session_cookie(resp, session.sid, request)
         return resp
 
     @app.get("/logout")
     async def logout(request: Request):
         cfg = get_config()
         session = current_session(request)
+        if cfg.auth.mode != "oidc":
+            if session:
+                store.destroy(session.sid)
+            resp = RedirectResponse("/login" if cfg.auth.mode == "local" else "/", status_code=302)
+            clear_session_cookie(resp)
+            return resp
         id_token_hint = ""
         if session and session.tokens:
             id_token_hint = session.tokens.id_token or ""
+        if session:
             store.destroy(session.sid)
         client = _get_client()
         try:

@@ -1,20 +1,29 @@
 # ---------------------------------------------------------------------------
 # Webvirt configuration
 #
-# All configuration — OIDC settings and the list of hosts — lives in this one
+# All configuration — auth, OIDC settings and the list of hosts — lives in this one
 # INI file. The backend reads it on startup and reloads it on SIGHUP or via
 # POST /api/config/reload (no full restart needed).
 #
 # Adding or removing a host = editing the [hosts] block. There is no admin UI.
 # ---------------------------------------------------------------------------
 
-[oidc]
-# Master toggle. Default is "true" (secure-by-default).
-# Set to "false" ONLY on trusted internal networks where no login is desired.
-# When false, the entire OIDC flow is skipped, no callback route is registered,
-# and the dashboard is served unauthenticated. No logout button is shown.
-enabled = true
+[auth]
+# MANDATORY. How users log in — the app refuses to start if this is missing:
+#   oidc  — log in through your identity provider (fill in [oidc] below)
+#   local — one username + password, set below (no IdP needed)
+#   none  — NO login at all. Only for trusted internal networks.
+# The AUTH_MODE environment variable overrides this.
+mode = oidc
 
+# For mode = local only. password_hash is a scrypt hash, never the plain password.
+# Generate it with:   docker run --rm -it webvirt python -m app.hashpw
+#   (or, without docker:  cd backend && python -m app.hashpw)
+# username = admin
+# password_hash = scrypt$32768$8$1$...
+
+[oidc]
+# Used only when [auth] mode = oidc.
 issuer = https://keycloak.example.com/realms/example
 client_id = my-client-id
 
@@ -51,14 +60,6 @@ oidc_groups_claim = groups
 #     claim at all, access is DENIED (fail closed). Denied attempts are logged
 #     to the container logs ([auth] DENY user=... groups=... allowed_groups=...).
 allowed_groups = Admins, DevOps, Infrastructure
-
-# ---------------------------------------------------------------------------
-# Trusted-network mode (optional)
-#
-# To disable authentication entirely, set the toggle above to "false" OR run
-# the container with `OIDC_ENABLED=false`. This disables ALL access control —
-# only use on trusted internal networks.
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Hosts — each host is its own [section] for granular control over the

@@ -65,7 +65,9 @@ def _spawn_tunnel(
     args = [
         "ssh", "-N",
         "-L", f"127.0.0.1:{local_port}:{target_host}:{vnc_port}",
-        "-o", "StrictHostKeyChecking=accept-new",
+        # The host key must already be in known_hosts (same rule as libvirt's
+        # own qemu+ssh connection); an unknown or changed key is refused.
+        "-o", "StrictHostKeyChecking=yes",
         "-o", "BatchMode=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
@@ -315,7 +317,11 @@ def _ws_session(websocket: WebSocket):
     if not sid:
         return None
     from . import auth as _auth
-    return _auth.store.get(sid)
+    from .config import get_config
+    s = _auth.store.get(sid)
+    if s is not None and s.kind != get_config().auth.mode:
+        return None
+    return s
 
 
 # ---- routes ---------------------------------------------------------------
@@ -364,14 +370,15 @@ async def vnc_ws(websocket: WebSocket, token: str):
     # 1. session cookie must be present (authed user)
     session = _ws_session(websocket)
     from .config import get_config
-    if get_config().oidc.enabled and session is None:
+    auth_on = get_config().auth.mode != "none"
+    if auth_on and session is None:
         await websocket.close(code=4401)  # custom: unauthenticated
         return
     # 2. token must map to a live VNC session
     with _lock:
         entry = _sessions.get(token)
         if entry:
-            if session is not None and entry["owner_sid"] != session.sid and get_config().oidc.enabled:
+            if auth_on and (session is None or entry["owner_sid"] != session.sid):
                 # token bound to another user
                 entry = None
         # In direct mode there's no ssh_proc; only check it in ssh mode.

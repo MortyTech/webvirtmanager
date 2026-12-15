@@ -24,9 +24,11 @@ export function UserMenu({ me, onLogout }: { me: MeResponse; onLogout: () => voi
             <User className="h-3.5 w-3.5 text-muted-foreground" />
             {me.username || "anonymous"}
           </div>
-          <div className="text-[11px] text-muted-foreground font-normal mt-0.5">
-            groups: {(me.groups || []).join(", ") || "—"}
-          </div>
+          {me.auth_mode !== "local" && (
+            <div className="text-[11px] text-muted-foreground font-normal mt-0.5">
+              groups: {(me.groups || []).join(", ") || "—"}
+            </div>
+          )}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem className="text-destructive" onClick={onLogout}>

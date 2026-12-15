@@ -171,7 +171,7 @@ export default function App() {
 
           {me?.auth_enabled ? (
             <Badge variant="secondary" className="hidden sm:inline-flex text-[10px] gap-1 ml-1">
-              <ShieldCheck className="h-3 w-3" /> OIDC
+              <ShieldCheck className="h-3 w-3" /> {me.auth_mode === "local" ? "local login" : "OIDC"}
             </Badge>
           ) : (
             <Badge variant="secondary" className="hidden sm:inline-flex text-[10px] gap-1 ml-1">

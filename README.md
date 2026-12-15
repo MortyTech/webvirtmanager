@@ -7,10 +7,10 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 - **VNC**: a WebSocket-to-VNC proxy (websockify-equivalent) inside the backend
   opens an SSH tunnel to each VM's VNC port and bridges it to a WebSocket on the
   same origin — no second port, no separate process.
-- **Auth**: OIDC only — there is **no login page**. Hitting the app immediately
-  redirects to the configured IdP (Authorization Code flow, with PKCE for public
-  clients). Supports **`enabled = false`** to disable auth on trusted internal
-  networks.
+- **Auth**: chosen explicitly with **`[auth] mode`** — `oidc` (redirect to your
+  IdP; Authorization Code flow, PKCE for public clients), `local` (one
+  username + password from `config.ini`), or `none` (no login, for trusted
+  internal networks). The app refuses to start if the mode is not set.
 - **Config**: a **single INI file** (OIDC + hosts). No database. Reloadable via
   `SIGHUP` or `POST /api/config/reload`.
 - **One dashboard.** No admin panel, no snapshots/migration/storage/network.
@@ -58,8 +58,10 @@ Everything runs on **one port (8000)** in the container.
 See [`backend/config.ini.example`](backend/config.ini.example). Key points:
 
 ```ini
-[oidc]
-enabled = true                                   ; secure-by-default; false = no auth (trusted nets only)
+[auth]
+mode = oidc                                      ; MANDATORY: oidc | local | none
+
+[oidc]                                           ; used only when mode = oidc
 issuer = https://keycloak.example.com/realms/example
 client_id = my-client-id
 client_secret = my-client-secret                 ; OMIT entirely for public (PKCE) clients
@@ -172,18 +174,44 @@ addresses of **your** Webvirt instance and **your** IdP.
   endpoint. After IdP logout the user lands back on the app, which re-triggers the
   login redirect (no login page).
 
-### Disabling authentication (`enabled = false`)
+### Authentication modes (`[auth] mode`)
 
-> ⚠️ **Only use on trusted internal networks — this disables ALL access control.**
+`mode` is **mandatory**. If `config.ini` is missing, or it has no `[auth] mode`,
+the app **refuses to start** and the log says what to add. The `AUTH_MODE`
+environment variable overrides the file.
 
-When `enabled = false` (or `OIDC_ENABLED=false`), the app:
+| mode    | What happens |
+|---------|--------------|
+| `oidc`  | Every request needs a session; `/login` redirects to the IdP (see above). `issuer`, `client_id`, `redirect_url` (and `client_secret` for confidential clients) are required. |
+| `local` | `/login` shows a sign-in form for **one** username + password set in `config.ini`. |
+| `none`  | No login at all — the dashboard is open to anyone who can reach it. A warning is printed at startup. **Only use on trusted internal networks.** |
 
-- Skips the entire OIDC flow — no IdP redirect, no callback route, no session/token logic.
-- Serves the dashboard **unauthenticated** at `/`.
-- Hides the logout button in the UI (there is no session to destroy).
-- Does **not** fail to start if OIDC keys (`issuer`, `client_id`, `redirect_url`, …) are missing.
+#### Local login (`mode = local`)
 
-`enabled` defaults to **true** (secure-by-default) if the key is absent.
+```ini
+[auth]
+mode = local
+username = admin
+password_hash = scrypt$32768$8$1$...   ; never the plain password
+```
+
+Generate `password_hash` (asks for the password twice, minimum 12 characters):
+
+```bash
+docker run --rm -it webvirt python -m app.hashpw
+# or without docker:  cd backend && python -m app.hashpw
+```
+
+After **5 failed attempts in 5 minutes** from one IP, that IP is locked out for
+5 minutes. Failed and successful logins are logged (`[auth] local login ...`).
+The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when the request
+came over HTTPS (directly or via `X-Forwarded-Proto: https`).
+
+#### Upgrading from `[oidc] enabled`
+
+Older configs used `[oidc] enabled = true/false` (and `OIDC_ENABLED`). They still
+work when there is no `[auth]` section — `true` means `oidc`, `false` means
+`none` — and a warning is logged. Replace them with `[auth] mode`.
 
 ---
 
@@ -246,7 +274,7 @@ docker run -d --name webvirt \
 ```bash
 docker run -d --name webvirt \
   -p 8000:8000 \
-  -e OIDC_ENABLED=false \
+  -e AUTH_MODE=none \
   -v "$(pwd)/config.ini:/app/config.ini:ro" \
   -v "$HOME/.ssh:/root/.ssh:ro" \
   webvirt
@@ -279,9 +307,11 @@ libvirt on that host:
     in-process **ssh-agent** at startup, so both the libvirt connection and the
     VNC ssh tunnel use it (works even with a read-only `~/.ssh` mount).
   - The key must be authorized on the host's `authorized_keys`.
-  - `StrictHostKeyChecking=accept-new` is used for the per-session VNC tunnels;
-    for libvirt's own connections, seed `~/.ssh/known_hosts` once
-    (`ssh root@node01 true`).
+  - **Host keys are verified.** Every hypervisor's key must already be in the
+    mounted `~/.ssh/known_hosts` — seed it once from the Docker host
+    (`ssh root@node01 true`). An unknown or changed host key is refused, for
+    both libvirt's connection and the VNC tunnels
+    (`StrictHostKeyChecking=yes`), so nobody can impersonate a hypervisor.
 
 - **`qemu+tcp` + `auth_type = sasl`** — libvirt connects over TCP with SASL
   auth. `username` + `password` are mandatory (the app refuses to start without
@@ -296,12 +326,12 @@ block aborts startup — the error names the offending `[section]`(s).
 
 ---
 
-## API (authed when OIDC enabled)
+## API (authed unless `[auth] mode = none`)
 
 | Method | Path                                         | Purpose                                    |
 |--------|----------------------------------------------|--------------------------------------------|
 | GET    | `/api/me`                                     | Current user + groups (or `auth_enabled:false`) |
-| GET    | `/api/healthz`                                | Liveness + config summary (public)         |
+| GET    | `/api/healthz`                                | Liveness (public)                          |
 | GET    | `/api/hosts`                                  | All hosts with reachability                |
 | GET    | `/api/hosts/{host}`                           | Single host detail                         |
 | GET    | `/api/hosts/{host}/vms`                       | VMs (domains) with power state             |

@@ -2,6 +2,7 @@ export type VmState = "running" | "blocked" | "paused" | "shutdown" | "stopped" 
 
 export interface MeResponse {
   auth_enabled: boolean;
+  auth_mode?: "oidc" | "local" | "none";
   username?: string;
   groups?: string[];
   detail?: string;

@@ -28,9 +28,15 @@ Rules:
   - sasl: username AND password are required (else the app refuses to start).
   - none: username/password are ignored even if present.
 
+Authentication is chosen explicitly in the [auth] section:
+
+    [auth]
+    mode = oidc | local | none     # mandatory; the app refuses to start without it
+
 Env overrides (take precedence over the file when set):
     CONFIG_PATH         path to the INI file            default: ./config.ini  (or /app/config.ini in container)
-    OIDC_ENABLED        "false"/"0"/"no"/"off" disables OIDC entirely
+    AUTH_MODE           oidc | local | none (overrides [auth] mode)
+    OIDC_ENABLED        legacy: "true" = oidc, "false" = none (use AUTH_MODE instead)
     SESSION_SECRET      signing key for the session cookie (auto-generated if unset)
     STATIC_DIR          directory of compiled frontend assets  default: ./static
 """
@@ -83,6 +89,17 @@ class OidcConfig:
         return self.client_type.strip().lower() == "public"
 
 
+_AUTH_MODES = ("oidc", "local", "none")
+
+
+@dataclass
+class AuthConfig:
+    mode: str = ""                # oidc | local | none  (mandatory)
+    local_username: str = ""      # local only
+    local_password_hash: str = "" # local only; scrypt hash from `python -m app.hashpw`
+    source: str = ""              # where the mode came from (for the startup log)
+
+
 @dataclass
 class VncConfig:
     mode: str = "ssh"  # "ssh" (default) | "direct" — global override for ssh-transport hosts
@@ -112,6 +129,7 @@ class HostConfig:
 
 @dataclass
 class Config:
+    auth: AuthConfig = field(default_factory=AuthConfig)
     oidc: OidcConfig = field(default_factory=OidcConfig)
     vnc: VncConfig = field(default_factory=VncConfig)
     hosts: Dict[str, HostConfig] = field(default_factory=dict)  # name -> HostConfig
@@ -130,9 +148,8 @@ class ConfigStore:
 
     def reload(self) -> Config:
         cfg = _parse_ini(self._path)
-        env_en = os.environ.get("OIDC_ENABLED")
-        if env_en is not None and env_en.strip() != "":
-            cfg.oidc.enabled = _as_bool(env_en, cfg.oidc.enabled)
+        _apply_auth_env(cfg)
+        _validate_auth(cfg)
         with self._lock:
             self._cfg = cfg
         return cfg
@@ -150,7 +167,7 @@ def _strip_quotes(s: str) -> str:
 
 
 # Sections that are NOT hosts.
-_NON_HOST_SECTIONS = {"oidc", "vnc", "hosts"}
+_NON_HOST_SECTIONS = {"auth", "oidc", "vnc", "hosts"}
 
 _VALID_AUTH_TYPES = {"ssh_key", "sasl", "none"}
 
@@ -192,14 +209,28 @@ def _validate_hosts(hosts: Dict[str, HostConfig]) -> None:
 def _parse_ini(path: str) -> Config:
     p = Path(path)
     cfg = Config(path=path, loaded_at=time.time())
-    if not p.exists():
-        # Missing file is allowed when OIDC is disabled (trusted-network mode).
-        cfg.oidc = OidcConfig(enabled=False)
-        return cfg
+    if not p.is_file():
+        raise ConfigError(
+            f"Config file not found: {path}. Copy config.ini.example to config.ini, "
+            "set [auth] mode (oidc | local | none) and add your hosts."
+        )
 
-    parser = configparser.ConfigParser(interpolation=None)
+    parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(";",))
     parser.optionxform = str  # preserve case for host keys / section names
     parser.read(path)
+
+    auth = AuthConfig()
+    if parser.has_section("auth"):
+        auth.mode = parser.get("auth", "mode", fallback="").strip().lower()
+        auth.source = "[auth] mode"
+        auth.local_username = parser.get("auth", "username", fallback="").strip()
+        auth.local_password_hash = _strip_quotes(parser.get("auth", "password_hash", fallback=""))
+    elif parser.has_option("oidc", "enabled"):
+        # Legacy config: [oidc] enabled = true/false, no [auth] section.
+        legacy = _as_bool(parser.get("oidc", "enabled"), True)
+        auth.mode = "oidc" if legacy else "none"
+        auth.source = "legacy [oidc] enabled"
+    cfg.auth = auth
 
     oidc = OidcConfig()
     if parser.has_section("oidc"):
@@ -255,6 +286,63 @@ def _parse_ini(path: str) -> Config:
     cfg.hosts = hosts
     _validate_hosts(hosts)
     return cfg
+
+
+def _apply_auth_env(cfg: Config) -> None:
+    """AUTH_MODE (or the legacy OIDC_ENABLED) overrides the file's auth mode."""
+    env_mode = (os.environ.get("AUTH_MODE") or "").strip().lower()
+    env_legacy = (os.environ.get("OIDC_ENABLED") or "").strip()
+    if env_mode:
+        cfg.auth.mode = env_mode
+        cfg.auth.source = "AUTH_MODE env"
+    elif env_legacy:
+        cfg.auth.mode = "oidc" if _as_bool(env_legacy, True) else "none"
+        cfg.auth.source = "legacy OIDC_ENABLED env"
+
+
+def _validate_auth(cfg: Config) -> None:
+    """The auth mode must be set explicitly, and the chosen mode must be complete."""
+    a = cfg.auth
+    if not a.mode:
+        raise ConfigError(
+            "Authentication mode is not set — refusing to start.\n"
+            "  Add to config.ini:\n"
+            "    [auth]\n"
+            "    mode = oidc    ; or: local | none\n"
+            "  (or set the AUTH_MODE environment variable)."
+        )
+    if a.mode not in _AUTH_MODES:
+        raise ConfigError(f"Invalid auth mode '{a.mode}' (must be one of: oidc, local, none).")
+    errors: List[str] = []
+    if a.mode == "local":
+        if not a.local_username:
+            errors.append("[auth] mode=local requires 'username'")
+        if not a.local_password_hash:
+            errors.append(
+                "[auth] mode=local requires 'password_hash' "
+                "(generate one with: python -m app.hashpw)"
+            )
+        else:
+            from .passwords import is_valid_hash
+            if not is_valid_hash(a.local_password_hash):
+                errors.append(
+                    "[auth] 'password_hash' is not a valid scrypt hash "
+                    "(generate one with: python -m app.hashpw)"
+                )
+    if a.mode == "oidc":
+        o = cfg.oidc
+        for key, val in (("issuer", o.issuer), ("client_id", o.client_id), ("redirect_url", o.redirect_url)):
+            if not val:
+                errors.append(f"[auth] mode=oidc requires [oidc] '{key}'")
+        if not o.is_public and not o.client_secret:
+            errors.append("[oidc] client_type=confidential requires 'client_secret'")
+    if errors:
+        raise ConfigError(
+            "Auth configuration error(s) — refusing to start:\n"
+            + "\n".join("  - " + e for e in errors)
+        )
+    # Keep the old flag in step so code that reads cfg.oidc.enabled still works.
+    cfg.oidc.enabled = a.mode == "oidc"
 
 
 _DEFAULT_PATH = os.environ.get(

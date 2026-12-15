@@ -57,8 +57,8 @@ COPY backend/config.ini.example ./config.ini.example
 # Compiled frontend served as static assets by FastAPI.
 COPY --from=frontend /build/dist ./static
 
-# Default config (can be overridden by mounting a volume at /app/config.ini).
-RUN cp -n config.ini.example config.ini
+# No default config.ini on purpose: mount your own at /app/config.ini. Without
+# it (or without [auth] mode) the app refuses to start and says why.
 
 EXPOSE 8000
 

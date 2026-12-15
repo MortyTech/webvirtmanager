@@ -2,7 +2,7 @@
 FastAPI application entrypoint.
 
 Wires together:
-  - conditional OIDC auth middleware + routes (only when oidc.enabled = true)
+  - auth middleware + login routes ([auth] mode = oidc | local | none)
   - the /api/* REST routes
   - the /vnc/ws/{token} WebSocket-to-VNC proxy
   - static SPA serving (compiled React frontend)
@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI):
     ) or "(none)"
     print(
         f"[webvirt] config loaded from {cfg.path} | "
-        f"oidc.enabled={cfg.oidc.enabled} | vnc.mode={cfg.vnc.mode} | "
+        f"auth.mode={cfg.auth.mode} (from {cfg.auth.source}) | vnc.mode={cfg.vnc.mode} | "
         f"hosts: {host_summary}",
         flush=True,
     )
@@ -41,6 +41,20 @@ async def lifespan(app: FastAPI):
     # connections (no-op if no host specifies a key_file).
     from . import ssh_agent
     ssh_agent.maybe_start_agent(cfg.hosts)
+    if cfg.auth.source.startswith("legacy"):
+        print(
+            "[webvirt] WARNING: auth mode was taken from the legacy "
+            f"{cfg.auth.source.replace('legacy ', '')} setting. Add '[auth] mode = "
+            f"{cfg.auth.mode}' to config.ini (or set AUTH_MODE); the legacy setting "
+            "will be removed in a future version.",
+            flush=True,
+        )
+    if cfg.auth.mode == "none":
+        print(
+            "[webvirt] WARNING: auth.mode=none — the dashboard has NO authentication. "
+            "Only expose it on a trusted network.",
+            flush=True,
+        )
     start_reaper()
     # Optional SIGHUP reload (best-effort; uvicorn may own signals in some setups)
     try:
@@ -75,10 +89,10 @@ def create_app() -> FastAPI:
     # /api/me is always available so the frontend can detect auth mode.
     mount_me_route(app)
 
-    # Conditional auth: middleware + OIDC routes only when OIDC is enabled.
-    if cfg.oidc.enabled:
-        app.add_middleware(AuthMiddleware)
-        mount_auth_routes(app)
+    # Auth middleware + login routes are always registered; they check the
+    # current [auth] mode on every request (so a config reload takes effect).
+    app.add_middleware(AuthMiddleware)
+    mount_auth_routes(app)
 
     app.include_router(api_router)
     app.include_router(vnc_router)
@@ -93,7 +107,7 @@ def create_app() -> FastAPI:
     @app.get("/healthz", include_in_schema=False)
     async def healthz():
         c = get_config()
-        return {"status": "ok", "oidc_enabled": c.oidc.enabled, "hosts": list(c.hosts.keys())}
+        return {"status": "ok"}
 
     # SPA fallback: serve index.html for any non-API browser route.
     @app.get("/{full_path:path}", include_in_schema=False)
@@ -108,8 +122,7 @@ def create_app() -> FastAPI:
                 "detail": "frontend build not found. Build the React app (frontend/) and "
                 "copy its dist/ into STATIC_DIR (default ./static).",
                 "static_dir": STATIC_DIR,
-                "oidc_enabled": get_config().oidc.enabled,
-                "hosts": list(get_config().hosts.keys()),
+                "auth_mode": get_config().auth.mode,
             },
             status_code=200,
         )

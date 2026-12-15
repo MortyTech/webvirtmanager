@@ -22,13 +22,7 @@ def _err(e: Exception, code: int = 400):
 @router.get("/healthz")
 async def healthz():
     cfg = get_config()
-    return {
-        "status": "ok",
-        "oidc_enabled": cfg.oidc.enabled,
-        "hosts": len(cfg.hosts),
-        "libvirt": lv.HAS_LIBVIRT,
-        "loaded_at": cfg.loaded_at,
-    }
+    return {"status": "ok", "libvirt": lv.HAS_LIBVIRT}
 
 
 @router.get("/hosts")
@@ -251,7 +245,7 @@ async def reload_cfg():
     auth.reset_client()
     return {
         "ok": True,
-        "oidc_enabled": new.oidc.enabled,
+        "auth_mode": new.auth.mode,
         "hosts": list(new.hosts.keys()),
         "loaded_at": new.loaded_at,
     }

@@ -1,12 +1,14 @@
 # docker compose for Webvirt.
 #
 # Usage:
-#   1. Copy backend/config.ini.example to ./config.ini and edit it (OIDC + hosts).
-#   2. Put your SSH key for the hypervisors at ~/.ssh/id_ed25519 (or adjust below).
+#   1. Copy backend/config.ini.example to ./config.ini and edit it
+#      ([auth] mode, OIDC or local login, hosts).
+#   2. Put your SSH key for the hypervisors at ~/.ssh/id_ed25519 (or adjust below),
+#      and make sure ~/.ssh/known_hosts has every hypervisor's host key
+#      (ssh root@<host> true once from this machine).
 #   3. docker compose up -d
 #
-# To disable authentication entirely (trusted internal networks only):
-#   set OIDC_ENABLED=false below (or enabled = false in config.ini).
+# AUTH_MODE (oidc | local | none) overrides [auth] mode in config.ini.
 
 services:
   webvirt:
@@ -17,7 +19,7 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - OIDC_ENABLED=${OIDC_ENABLED:-true}
+      - AUTH_MODE=${AUTH_MODE:-}
       - SESSION_SECRET=${SESSION_SECRET:-}
     volumes:
       - ./config.ini:/app/config.ini:ro

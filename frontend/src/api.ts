@@ -2,6 +2,9 @@ import type {
   ActionResult,
   HostStatus,
   MeResponse,
+  HostResources,
+  NewVmSpec,
+  PoolVolume,
   VmDetails,
   VmInfo,
   VmStats,
@@ -58,6 +61,21 @@ export const api = {
     ),
   details: (host: string, vm: string) =>
     req<VmDetails>(`/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/details`),
+  resources: (host: string) => req<HostResources>(`/api/hosts/${encodeURIComponent(host)}/resources`),
+  poolVolumes: (host: string, pool: string) =>
+    req<{ volumes: PoolVolume[] }>(
+      `/api/hosts/${encodeURIComponent(host)}/pools/${encodeURIComponent(pool)}/volumes`
+    ),
+  previewVm: (host: string, spec: NewVmSpec) =>
+    req<{ xml: string; volume: string | null }>(`/api/hosts/${encodeURIComponent(host)}/vms/preview`, {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
+  createVm: (host: string, spec: NewVmSpec) =>
+    req<{ ok: boolean; name: string; started: boolean; warning: string }>(
+      `/api/hosts/${encodeURIComponent(host)}/vms`,
+      { method: "POST", body: JSON.stringify(spec) }
+    ),
   getXml: (host: string, vm: string) =>
     req<{ host: string; vm: string; xml: string }>(
       `/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/xml`

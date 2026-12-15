@@ -18,6 +18,9 @@ try:
     import libvirt  # type: ignore
 
     HAS_LIBVIRT = True
+    # libvirt prints every error to stderr by default (e.g. "Domain not found"
+    # when we only check whether a name is free); we handle errors ourselves.
+    libvirt.registerErrorHandler(lambda _ctx, _err: None, None)
 except Exception:  # pragma: no cover - sandbox has no libvirt
     libvirt = None  # type: ignore
     HAS_LIBVIRT = False

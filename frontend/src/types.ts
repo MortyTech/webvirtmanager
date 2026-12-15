@@ -171,3 +171,39 @@ export interface VmDetails {
   nics: VmNic[];
   devices: Record<string, Record<string, string | number>[]>;
 }
+
+// ---- New-VM wizard -----------------------------------------------------------
+export interface HostResources {
+  host: string;
+  arch: string;
+  host_memory_mib: number;
+  host_cpus: number;
+  uefi_available: boolean;
+  pools: { name: string; type: string; active: boolean; path: string; capacity_bytes: number; available_bytes: number }[];
+  networks: { name: string; active: boolean; bridge: string }[];
+  transport: string;
+}
+
+export interface PoolVolume {
+  name: string;
+  path: string;
+  capacity_bytes: number;
+}
+
+export interface NewVmSpec {
+  name: string;
+  vcpus: number;
+  memory_mib: number;
+  firmware: "bios" | "uefi";
+  install: { type: "iso" | "import" | "pxe" | "none"; iso_pool?: string; iso_volume?: string };
+  disk: {
+    mode: "new" | "existing" | "none";
+    pool?: string;
+    volume?: string;
+    size_gib?: number;
+    format?: "qcow2" | "raw";
+    bus: "virtio" | "sata" | "scsi";
+  };
+  network: { type: "network" | "none"; source?: string; model: "virtio" | "e1000e" | "rtl8139" };
+  start: boolean;
+}

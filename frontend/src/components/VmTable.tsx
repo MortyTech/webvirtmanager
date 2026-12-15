@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import {
+import { Plus,
   Activity,
   ChevronUp,
   Download,
@@ -53,6 +53,7 @@ export function VmTable({
   onEditXml,
   onExportXml,
   onImportXml,
+  onCreateVm,
   busyKey,
 }: {
   host: HostStatus | null;
@@ -65,6 +66,7 @@ export function VmTable({
   onEditXml: (vm: VmInfo) => void;
   onExportXml: (vm: VmInfo) => void;
   onImportXml: () => void;
+  onCreateVm: () => void;
   busyKey: string | null;
 }) {
   const reachable = host?.reachable;
@@ -118,14 +120,19 @@ export function VmTable({
             </Badge>
           </CardTitle>
           <p className="text-xs text-muted-foreground mt-1">
-            {reachable ? host?.hostname : host?.error || "Could not open qemu+ssh connection"}
+            {reachable ? host?.hostname : host?.error || "Could not connect to libvirt on this host"}
           </p>
         </div>
         <div className="flex items-center gap-2">
           {reachable && (
-            <Button size="sm" variant="outline" onClick={onImportXml} className="h-7" title="Define a new VM from XML (virsh define)">
-              <FileUp className="h-3.5 w-3.5 mr-1" /> Import XML
-            </Button>
+            <>
+              <Button size="sm" onClick={onCreateVm} className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white" title="Create a new VM step by step">
+                <Plus className="h-3.5 w-3.5 mr-1" /> New VM
+              </Button>
+              <Button size="sm" variant="outline" onClick={onImportXml} className="h-7" title="Define a new VM from XML (virsh define)">
+                <FileUp className="h-3.5 w-3.5 mr-1" /> Import XML
+              </Button>
+            </>
           )}
           {loading && <Spinner className="text-muted-foreground" />}
         </div>

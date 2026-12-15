@@ -7,6 +7,7 @@ import { VmDetailsDialog } from "@/components/VmDetailsDialog";
 import { VncConsole } from "@/components/VncConsole";
 import { XmlEditor } from "@/components/XmlEditor";
 import { DefineVmDialog } from "@/components/DefineVmDialog";
+import { CreateVmWizard } from "@/components/CreateVmWizard";
 import { UserMenu } from "@/components/UserMenu";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ export default function App() {
   const [xmlVm, setXmlVm] = useState<VmInfo | null>(null);
   const [xmlOpen, setXmlOpen] = useState(false);
   const [defineOpen, setDefineOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
 
   // ---- bootstrap: /api/me --------------------------------------------------
   useEffect(() => {
@@ -222,6 +224,7 @@ export default function App() {
             }}
             onExportXml={handleExportXml}
             onImportXml={() => setDefineOpen(true)}
+            onCreateVm={() => setCreateOpen(true)}
             busyKey={busyKey}
           />
         </div>
@@ -241,6 +244,7 @@ export default function App() {
       <VncConsole host={selectedHost} vm={vncVm} open={vncOpen} onOpenChange={setVncOpen} />
       <XmlEditor host={selectedHost} vm={xmlVm} open={xmlOpen} onOpenChange={setXmlOpen} />
       <DefineVmDialog host={selectedHost} open={defineOpen} onOpenChange={setDefineOpen} onDefined={refreshVmList} />
+      <CreateVmWizard host={selectedHost} open={createOpen} onOpenChange={setCreateOpen} onCreated={refreshVmList} />
       <Toaster />
     </div>
   );

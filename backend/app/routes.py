@@ -249,6 +249,51 @@ async def define_vm_from_xml(host: str, payload: dict = Body(...)):
     return result
 
 
+# ---- new-VM wizard ---------------------------------------------------------
+
+async def _wizard_call(host: str, fn, *args):
+    from . import vm_create as vc
+    try:
+        return await asyncio.get_event_loop().run_in_executor(None, fn, host, *args)
+    except lv.HostNotFound:
+        raise HTTPException(404, detail=f"unknown host: {host}")
+    except vc.SpecError as e:
+        raise HTTPException(400, detail=str(e))
+    except lv.HostUnreachable as e:
+        raise HTTPException(502, detail=str(e))
+    except lv.LibvirtUnavailable as e:
+        raise HTTPException(503, detail=str(e))
+    except Exception as e:
+        raise HTTPException(400, detail=str(e))
+
+
+@router.get("/hosts/{host}/resources")
+async def host_resources(host: str):
+    """What the new-VM wizard can offer: pools, networks, bridges, UEFI."""
+    from . import vm_create as vc
+    return await _wizard_call(host, vc.host_resources)
+
+
+@router.get("/hosts/{host}/pools/{pool}/volumes")
+async def pool_volumes(host: str, pool: str):
+    from . import vm_create as vc
+    return {"volumes": await _wizard_call(host, vc.pool_volumes, pool)}
+
+
+@router.post("/hosts/{host}/vms/preview")
+async def preview_vm(host: str, payload: dict = Body(...)):
+    """The domain XML the wizard would create (nothing is changed)."""
+    from . import vm_create as vc
+    return await _wizard_call(host, vc.preview, payload or {})
+
+
+@router.post("/hosts/{host}/vms")
+async def create_vm(host: str, payload: dict = Body(...)):
+    """Create a VM from the wizard: new disk (optional), define, start."""
+    from . import vm_create as vc
+    return await _wizard_call(host, vc.create_vm, payload or {})
+
+
 @router.post("/config/reload")
 async def reload_cfg():
     from .config import ConfigError

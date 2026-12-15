@@ -2,17 +2,17 @@
 
 A containerized web app that does what `virt-manager` does, but in the browser:
 
-- **Backend**: Python + FastAPI, talks to libvirt over `qemu+ssh` only.
+- **Backend**: Python + FastAPI with libvirt-python. Reaches each hypervisor over
+  `qemu+ssh`, `qemu+tcp` (SASL or no auth), or the local libvirt socket
+  (`qemu:///system`).
 - **Frontend**: React + TypeScript (Vite), with **noVNC** for VM consoles.
-- **VNC**: a WebSocket-to-VNC proxy (websockify-equivalent) inside the backend
-  opens an SSH tunnel to each VM's VNC port and bridges it to a WebSocket on the
-  same origin — no second port, no separate process.
-- **Auth**: chosen explicitly with **`[auth] mode`** — `oidc` (redirect to your
-  IdP; Authorization Code flow, PKCE for public clients), `local` (one
-  username + password from `config.ini`), or `none` (no login, for trusted
-  internal networks). The app refuses to start if the mode is not set.
-- **Config**: a **single INI file** (OIDC + hosts). No database. Reloadable via
-  `SIGHUP` or `POST /api/config/reload`.
+- **VNC**: a WebSocket-to-VNC proxy inside the backend, on the same port as the
+  UI — no websockify, no second port.
+- **Auth**: chosen explicitly with **`[auth] mode`** — `oidc` (your IdP),
+  `local` (one username + password), or `none` (trusted internal networks).
+  The app refuses to start if the mode is not set.
+- **Config**: a **single INI file**, no database. Reloadable via `SIGHUP` or
+  `POST /api/config/reload`.
 - **One dashboard.** No admin panel, no snapshots/migration/storage/network.
 
 ---
@@ -23,11 +23,16 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 - Per-host VM (domain) list with live power state.
 - Per-VM actions: **power on**, **power off** (hard), **soft shutdown** (ACPI),
   **hard reset** (force reboot), **soft reboot** (ACPI), and **open VNC console**.
+- **XML editor** (`virsh edit`): edit a VM's persistent definition; libvirt's
+  error is shown if it rejects the XML, and your text stays in the editor.
+- **Define a new VM from XML** (`virsh define`) — paste or upload a file.
+- **Export XML** (`virsh dumpxml`) — download the live definition.
 - Live VM statistics — **CPU, RAM, Disk, Network** — via libvirt
   (`dom.info`, `dom.memoryStats`, `dom.blockStats`, `dom.interfaceStats`).
   Cumulative counters are returned by the server; **rates are computed
   client-side**, and **the frontend alone controls the polling cadence**
   (minimum 10 s, default 30 s, no server-side scheduler).
+- Light and dark theme.
 
 ---
 
@@ -39,17 +44,66 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 
 ## Architecture
 
+Webvirt is **one container, one process, one port** (8000 by default). The
+FastAPI backend serves the React app, the REST API and the VNC WebSocket; it
+talks to every hypervisor through libvirt.
+
 ```
-Browser ──HTTPS/WSS──▶ FastAPI (:8000) ──OIDC-gated──▶ libvirt (qemu+ssh) ──▶ QEMU/KVM + VNC
-   │                         │  REST API                        │
-   │                         │  /vnc/ws/{token} (WS↔TCP pump)   │
-   │                         │  static React SPA                │
-   ▼                         ▼                                   ▼
-React + TS (Vite)      ssh -N -L 127.0.0.1:port:<vncport>   127.0.0.1:5900+N
-noVNC client           (per-session SSH tunnel)            (VNC listener on the host)
+                          ┌──────────────── Webvirt container ────────────────┐
+ Browser                  │  FastAPI (uvicorn, 1 worker)                      │
+ ┌──────────────────┐     │                                                   │
+ │ React SPA        │─────┼─▶ auth middleware ([auth] mode: oidc|local|none)  │
+ │ noVNC client     │ HTTP│     ├─ /            static React build            │
+ └──────────────────┘  +WS│     ├─ /api/*       REST: hosts, VMs, actions,    │
+                          │     │               stats, XML                    │
+                          │     ├─ /login …     OIDC or local sign-in         │
+                          │     └─ /vnc/ws/{t}  WebSocket ⇄ TCP pump          │
+                          │                                                   │
+                          │  libvirt-python ── one connection per host        │
+                          └────────┬─────────────────────┬────────────────────┘
+                                   │ libvirt RPC         │ VNC (RFB)
+                                   ▼                     ▼
+                        KVM hosts: libvirtd ──▶ QEMU ──▶ VNC :5900+N
 ```
 
-Everything runs on **one port (8000)** in the container.
+### Connecting to libvirt
+
+Each `[host]` section in `config.ini` picks one transport:
+
+| `connection_uri`  | `auth_type`      | How it connects |
+|-------------------|------------------|-----------------|
+| `qemu+ssh://…`    | `ssh_key`        | libvirt runs `ssh` to the host. The key comes from the mounted `~/.ssh`, or from `key_file` (loaded into an in-container ssh-agent). The host key must be in `known_hosts`. |
+| `qemu+tcp://…`    | `sasl` or `none` | libvirt's TCP port (16509). `sasl` sends `username` / `password` from the config. |
+| `qemu:///system`  | `none`           | The local libvirt socket — Webvirt runs **on the hypervisor itself** (mount `/run/libvirt`, use `network_mode: host`). |
+
+Connections are opened on first use, kept in a pool (one per host) and
+re-opened if they drop.
+
+### VNC console
+
+1. The browser calls `POST /api/hosts/{host}/vms/{vm}/vnc`.
+2. The backend reads the VM's VNC port and listen address from its live XML,
+   checks that a VNC server answers (`RFB` greeting), and returns a random
+   token. With auth enabled the token only works for your session.
+3. noVNC opens `/vnc/ws/{token}` on the same origin; the backend pumps bytes
+   between that WebSocket and the VNC port.
+
+How the backend reaches the VNC port depends on the host:
+
+| Host            | VNC path |
+|-----------------|----------|
+| `qemu+ssh`      | **SSH tunnel** per session (`ssh -N -L`), so VNC can stay on the host's `127.0.0.1`. With `[vnc] mode = direct`: straight to `host:port` instead. |
+| `qemu+tcp`      | **Direct** to `host:port` — the VM's VNC must listen on a reachable address, not `127.0.0.1`. |
+| `qemu:///system`| **Direct** to the port on this machine (`127.0.0.1` works). |
+
+A token can be reused to reconnect; after 10 idle minutes the session (and its
+tunnel) is closed.
+
+### State
+
+There is no database. Configuration is the INI file; login sessions and VNC
+sessions are kept **in memory**, which is why uvicorn runs with one worker. A
+restart or redeploy logs everyone out.
 
 ---
 
@@ -94,6 +148,11 @@ auth_type = sasl
 username = admin
 password = MySecretPassword123
 
+# Webvirt running on the hypervisor itself (see "Running on a hypervisor"):
+# [local]
+# connection_uri = qemu:///system
+# auth_type = none
+
 # VNC console connection mode (global override for qemu+ssh hosts):
 #   ssh (default) — per-session SSH tunnel to the host (uses the host's key_file
 #                   if set). Best when Webvirt is NOT on the same network as the
@@ -101,7 +160,7 @@ password = MySecretPassword123
 #   direct        — skip the tunnel, connect straight to <host>:<vnc port>. Use
 #                   when Webvirt is on the same LAN. REQUIRES the VM's VNC to
 #                   listen on a reachable address (0.0.0.0 or a host LAN IP),
-#                   not 127.0.0.1. (qemu+tcp hosts always use direct.)
+#                   not 127.0.0.1. (qemu+tcp and local hosts always use direct.)
 [vnc]
 mode = ssh
 ```
@@ -227,45 +286,28 @@ work when there is no `[auth]` section — `true` means `oidc`, `false` means
 
 ## Run it
 
+### Before you start
+
+- **Every VM needs a VNC graphics device** (`<graphics type='vnc' .../>`) for the
+  console to work. SPICE-only VMs are listed and can be controlled, but have no
+  console. If the VNC device has a password, the console asks for it.
+- **SSH hosts:** the key must be in the host's `authorized_keys`, and the
+  host's key must be in your `~/.ssh/known_hosts` (run `ssh root@<host> true`
+  once from the Docker host).
+- **Who can do what:** there are no roles. Everyone who can sign in (or
+  everyone, with `mode = none`) has full control: power actions, consoles, and
+  editing or defining any VM XML — like `virsh` as root on those hosts.
+
 ### With `docker compose`
 
 ```bash
-cp backend/config.ini.example ./config.ini   # then edit OIDC + hosts
+cp backend/config.ini.example ./config.ini   # set [auth] mode, then your hosts
 SSH_DIR=~/.ssh docker compose up -d          # builds + runs on :8000
 ```
 
-### Session secret (`SESSION_SECRET`) — important
-
-`SESSION_SECRET` is the HMAC key used to sign the **session cookie** that holds
-each logged-in user's OIDC tokens. **Set it explicitly** so sessions survive a
-container restart; otherwise a **random one is generated at each process start**,
-which means every restart/redeploy logs everyone out (they have to re-authenticate
-through the IdP). The app still works without it, but it's not recommended for
-anything beyond a quick local test.
-
-Generate a strong value and pass it in:
-
-```bash
-# plain docker
-docker run -d --name webvirt -p 8000:8000 \
-  -e SESSION_SECRET="$(openssl rand -hex 32)" \
-  -v "$(pwd)/config.ini:/app/config.ini:ro" \
-  -v "$HOME/.ssh:/root/.ssh:ro" webvirt
-
-# docker compose (add to the `environment:` list, or export first)
-export SESSION_SECRET="$(openssl rand -hex 32)"
-SESSION_SECRET=$SESSION_SECRET docker compose up -d
-```
-
-```yaml
-# or, in docker-compose.yml:
-    environment:
-      - SESSION_SECRET=${SESSION_SECRET}
-```
-
-> Note: the container runs a single uvicorn worker, so an in-memory fallback is
-> safe, but a stable `SESSION_SECRET` is still the right call — it keeps users
-> logged in across restarts and is required if you ever scale to >1 worker.
+The image has no built-in `config.ini`: without the mounted file the container
+stops at startup with a message saying what is missing (`docker logs webvirt`).
+`AUTH_MODE` in the environment overrides `[auth] mode`.
 
 ### With plain `docker`
 
@@ -273,29 +315,85 @@ SESSION_SECRET=$SESSION_SECRET docker compose up -d
 docker build -t webvirt .
 docker run -d --name webvirt \
   -p 8000:8000 \
-  -e SESSION_SECRET="$(openssl rand -hex 32)" \
   -v "$(pwd)/config.ini:/app/config.ini:ro" \
   -v "$HOME/.ssh:/root/.ssh:ro" \
   webvirt
 ```
 
-### Auth disabled (trusted internal network only)
+For no login on a trusted internal network, add `-e AUTH_MODE=none` (or set
+`mode = none` in the file).
 
-```bash
-docker run -d --name webvirt \
-  -p 8000:8000 \
-  -e AUTH_MODE=none \
-  -v "$(pwd)/config.ini:/app/config.ini:ro" \
-  -v "$HOME/.ssh:/root/.ssh:ro" \
-  webvirt
+### Running on a hypervisor (local libvirt)
+
+To manage the VMs of the machine Webvirt runs on (for example an OpenStack
+controller), use the local libvirt socket and the host network. Nodes whose
+Docker has no bridge network need `network_mode: host` anyway.
+
+```ini
+[auth]
+mode = none            ; or local / oidc
+
+[this-host]
+connection_uri = qemu:///system
+auth_type = none
 ```
+
+```yaml
+services:
+  webvirt:
+    image: webvirt:latest
+    container_name: webvirt
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./config.ini:/app/config.ini:ro
+      - /run/libvirt:/run/libvirt        # the directory, so a libvirtd restart is fine
+    # listen on one IP and another port (the image default is 0.0.0.0:8000)
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "172.16.1.101", "--port", "8090", "--workers", "1"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://172.16.1.101:8090/healthz', timeout=4).read()"]
+```
+
+VNC then connects straight to the VM's port on this machine, even when it only
+listens on `127.0.0.1`.
+
+### Behind a reverse proxy (TLS)
+
+Proxy everything to Webvirt, and **allow WebSocket upgrades on `/vnc/`** or the
+console will not connect. Send `X-Forwarded-Proto` so the session cookie is
+marked `Secure`. nginx example:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+location /vnc/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 1h;
+}
+```
+
+With `mode = oidc`, `redirect_url` must use the proxy's public `https://` address.
+
+### Session secret (`SESSION_SECRET`, optional)
+
+The session cookie is signed with `SESSION_SECRET`; if it is not set, a random
+key is made at each start. Sessions live in memory, so a restart logs everyone
+out either way — setting it is optional with the default single worker.
 
 ### Local development (no container)
 
 ```bash
 # 1. backend (FastAPI, port 8000)
 cd backend
-pip install -r requirements.txt      # needs libvirt-dev system package for libvirt-python
+pip install -r requirements.txt
+pip install libvirt-python           # needs the libvirt-dev (libvirt-devel) system package
 CONFIG_PATH=./config.ini python -m uvicorn app.main:app --port 8000 --reload
 
 # 2. frontend (Vite dev server, proxies /api and /vnc to :8000)
@@ -330,8 +428,12 @@ libvirt on that host:
 - **`qemu+tcp` + `auth_type = none`** — plain, unauthenticated TCP. Use only on
   a trusted network. `username`/`password` are ignored even if present.
 
+- **`qemu:///system` + `auth_type = none`** — the local libvirt socket, when
+  Webvirt runs on the hypervisor itself (see "Running on a hypervisor").
+
 `auth_type` is mandatory for every host; the transport/auth consistency is
-enforced (`qemu+ssh` ⇒ `ssh_key`, `qemu+tcp` ⇒ `sasl`|`none`). A misconfigured
+enforced (`qemu+ssh` ⇒ `ssh_key`, `qemu+tcp` ⇒ `sasl`|`none`,
+`qemu:///system` ⇒ `none`). A misconfigured
 block aborts startup — the error names the offending `[section]`(s).
 
 ---
@@ -340,17 +442,21 @@ block aborts startup — the error names the offending `[section]`(s).
 
 | Method | Path                                         | Purpose                                    |
 |--------|----------------------------------------------|--------------------------------------------|
-| GET    | `/api/me`                                     | Current user + groups (or `auth_enabled:false`) |
-| GET    | `/api/healthz`                                | Liveness (public)                          |
+| GET    | `/api/me`                                     | Current user, auth mode, groups            |
+| GET    | `/healthz`, `/api/healthz`                    | Liveness (public, no details)              |
 | GET    | `/api/hosts`                                  | All hosts with reachability                |
 | GET    | `/api/hosts/{host}`                           | Single host detail                         |
 | GET    | `/api/hosts/{host}/vms`                       | VMs (domains) with power state             |
 | GET    | `/api/hosts/{host}/vms/{vm}`                  | Single VM info                             |
 | GET    | `/api/hosts/{host}/vms/{vm}/stats`            | CPU / RAM / Disk / Network counters        |
 | POST   | `/api/hosts/{host}/vms/{vm}/{action}`         | `power-on`, `power-off`, `soft-shutdown`, `soft-reboot`, `hard-reset` |
-| POST   | `/api/hosts/{host}/vms/{vm}/vnc`              | Create a VNC session → `{token, path}`     |
+| GET    | `/api/hosts/{host}/vms/{vm}/xml`              | Persistent XML (`virsh edit`); `?live=1` = live XML (`virsh dumpxml`) |
+| PUT    | `/api/hosts/{host}/vms/{vm}/xml`              | Save edited XML `{xml}` (`virsh edit`)     |
+| POST   | `/api/hosts/{host}/define-xml`                | Define a new VM from `{xml}` (`virsh define`) |
+| POST   | `/api/hosts/{host}/vms/{vm}/vnc`              | Create a VNC session → `{token, path, mode}` |
 | WS     | `/vnc/ws/{token}`                             | WebSocket-to-VNC relay (noVNC connects here) |
-| POST   | `/api/config/reload`                          | Reload the INI config without restart     |
+| POST   | `/api/config/reload`                          | Reload the INI config without restart      |
+| GET/POST | `/login`, `/oauth2/callback`, `/logout`     | Sign-in / sign-out (depends on auth mode)  |
 
 ---
 
@@ -362,12 +468,15 @@ block aborts startup — the error names the offending `[section]`(s).
 ├── docker-compose.yml
 ├── backend/
 │   ├── app/
-│   │   ├── main.py            # FastAPI app, conditional auth, SPA serving
-│   │   ├── config.py          # INI parsing + reload + env overrides
-│   │   ├── oidc.py            # discovery, PKCE, token exchange, refresh, logout URL
-│   │   ├── auth.py            # session store, signed cookie, middleware, /login /callback /logout /api/me
-│   │   ├── libvirt_api.py    # connection pool, host/VM/stats/actions, VNC info
-│   │   ├── vnc_proxy.py       # SSH tunnel + WS↔TCP pump (websockify-equivalent)
+│   │   ├── main.py            # FastAPI app, auth middleware, SPA serving
+│   │   ├── config.py          # INI parsing + validation + reload + env overrides
+│   │   ├── auth.py            # sessions, cookie, middleware, /login /callback /logout /api/me
+│   │   ├── oidc.py            # discovery, PKCE, token exchange + ID token checks, logout URL
+│   │   ├── passwords.py       # scrypt hashing for mode = local
+│   │   ├── hashpw.py          # `python -m app.hashpw` — make a password_hash
+│   │   ├── libvirt_api.py     # connection pool, host/VM/stats/actions, XML, VNC info
+│   │   ├── vnc_proxy.py       # VNC sessions: SSH tunnel or direct + WS↔TCP pump
+│   │   ├── ssh_agent.py       # loads per-host key_file into an ssh-agent
 │   │   └── routes.py          # REST routes
 │   ├── requirements.txt
 │   └── config.ini.example
@@ -375,7 +484,7 @@ block aborts startup — the error names the offending `[section]`(s).
 │   ├── src/
 │   │   ├── App.tsx            # dashboard (hosts sidebar + VM table)
 │   │   ├── api.ts             # typed API client
-│   │   ├── components/        # HostSidebar, VmTable, VmStatsSheet, VncConsole, UserMenu
+│   │   ├── components/        # HostSidebar, VmTable, VmStatsSheet, VncConsole, XmlEditor, DefineVmDialog, UserMenu
 │   │   ├── hooks/usePolling.ts
 │   │   └── components/ui/      # minimal shadcn-style primitives
 │   └── ...

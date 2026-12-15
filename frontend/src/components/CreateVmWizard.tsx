@@ -100,8 +100,8 @@ function Choice({
 }
 
 // Pick a volume from one of the host's storage pools (virsh pool-list / vol-list).
-/** Searchable list of operating systems from libosinfo, like virt-manager's
- * "Choose the operating system you are installing" box. */
+/** Operating systems from libosinfo in a dropdown, grouped by vendor.
+ * End-of-life systems are added to the dropdown only when asked. */
 function OsPicker({
   list,
   value,
@@ -111,56 +111,47 @@ function OsPicker({
   value: string;
   onChange: (os: OsEntry) => void;
 }) {
-  const [q, setQ] = useState("");
   const [eol, setEol] = useState(false);
-  const selected = list?.find((o) => o.id === value);
-  const matches = useMemo(() => {
-    if (!list) return [];
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    return list
-      .filter((o) => eol || !o.eol || o.id === value)
-      .filter((o) => {
-        const hay = `${o.name} ${o.id} ${o.aliases.join(" ")} ${o.vendor}`.toLowerCase();
-        return words.every((w) => hay.includes(w));
-      })
-      .slice(0, 200);
-  }, [list, q, eol, value]);
+  const groups = useMemo(() => {
+    const g = new Map<string, OsEntry[]>();
+    for (const o of list || []) {
+      if (o.eol && !eol && o.id !== value) continue;
+      const k = o.id === "generic" ? "Other" : o.vendor || "Other";
+      if (!g.has(k)) g.set(k, []);
+      g.get(k)!.push(o);
+    }
+    for (const arr of g.values())
+      arr.sort((a, b) => (b.release || "").localeCompare(a.release || "") || a.name.localeCompare(b.name));
+    return [...g.entries()].sort(([a], [b]) => (a === "Other" ? 1 : b === "Other" ? -1 : a.localeCompare(b)));
+  }, [list, eol, value]);
 
   if (!list) return <Spinner />;
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-3">
-        <Input
-          value={q}
-          placeholder={selected ? selected.name : "Type to search, e.g. ubuntu 24, windows 11, debian"}
-          onChange={(e) => setQ(e.target.value)}
-          className="max-w-md"
-        />
-        <label className="flex items-center gap-2 text-[13px] text-muted-foreground whitespace-nowrap">
-          <input type="checkbox" checked={eol} onChange={(e) => setEol(e.target.checked)} />
-          Include end-of-life operating systems
-        </label>
-      </div>
-      <div className="max-h-56 overflow-auto rounded-md border divide-y">
-        {matches.length === 0 && <p className="px-3 py-2 text-sm text-muted-foreground">No match.</p>}
-        {matches.map((o) => (
-          <button
-            key={o.id}
-            type="button"
-            onClick={() => onChange(o)}
-            className={cn(
-              "w-full text-left px-3 py-1.5 text-sm flex items-center justify-between gap-3 hover:bg-muted/60",
-              o.id === value && "bg-primary/10 font-medium",
-            )}
-          >
-            <span>
-              {o.name}
-              {o.eol && <span className="ml-2 text-[12px] text-muted-foreground">(end of life)</span>}
-            </span>
-            <span className="text-[12px] text-muted-foreground font-mono">{o.id}</span>
-          </button>
+    <div className="flex flex-wrap items-center gap-3">
+      <NativeSelect
+        value={value}
+        onChange={(e) => {
+          const o = list.find((x) => x.id === e.target.value);
+          if (o) onChange(o);
+        }}
+        className="max-w-md"
+      >
+        <option value="">Choose…</option>
+        {groups.map(([vendor, items]) => (
+          <optgroup key={vendor} label={vendor}>
+            {items.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+                {o.eol ? " (end of life)" : ""}
+              </option>
+            ))}
+          </optgroup>
         ))}
-      </div>
+      </NativeSelect>
+      <label className="flex items-center gap-2 text-[13px] text-muted-foreground whitespace-nowrap">
+        <input type="checkbox" checked={eol} onChange={(e) => setEol(e.target.checked)} />
+        Include end-of-life operating systems
+      </label>
     </div>
   );
 }

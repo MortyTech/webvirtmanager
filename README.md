@@ -12,8 +12,8 @@ A containerized web app that does what `virt-manager` does, but in the browser:
   `local` (one username + password), or `none` (trusted internal networks).
   The app refuses to start if the mode is not set.
 - **Config**: a **single INI file**, no database. Reloadable via `SIGHUP` or
-  `POST /api/config/reload`.
-- **One dashboard.** No admin panel, no snapshots/migration, and no management
+  `POST /api/config/reload`. Hosts can optionally also be added in the web UI.
+- **One dashboard.** No separate admin panel, no snapshots/migration, and no management
   of storage pools or networks (the new-VM wizard only uses the ones the host
   already has).
 
@@ -21,7 +21,9 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 
 ## Features (exactly what's implemented)
 
-- Host list with reachability status (probed via libvirt `openReadOnly`).
+- Host list with reachability status (probed via libvirt).
+- **Add, edit and remove hosts** in the UI (off by default, see
+  [Adding hosts in the web UI](#adding-hosts-in-the-web-ui)).
 - Per-host VM (domain) list with live power state.
 - **All VMs** view: every host's VMs in one list with a Host column, sorting
   on every column, a host filter and a name search.
@@ -58,7 +60,8 @@ A containerized web app that does what `virt-manager` does, but in the browser:
   (`dom.info`, `dom.memoryStats`, `dom.blockStats`, `dom.interfaceStats`).
   Cumulative counters are returned by the server; **rates are computed
   client-side**, and **the frontend alone controls the polling cadence**
-  (minimum 10 s, default 30 s, no server-side scheduler).
+  (minimum 10 s, default 30 s, no server-side scheduler). Rates appear about
+  2 seconds after the window opens.
 - **Console**: Ctrl+Alt+Del, **Fit** (scaled to the window, follows resizes) or
   **1:1** (real size, scrolls when the window is smaller), maximize,
   fullscreen, and **Detach** — the console in its own browser window (allow
@@ -67,9 +70,19 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 
 ---
 
-| Light Mode | Dark Mode |
+## Screenshots (demo data)
+
+**All VMs — every host in one list**
+
+| Light | Dark |
 | --- | --- |
-| ![Light Mode Screenshot](lightmode.jpeg) | ![Dark Mode Screenshot](darkmode.jpeg) |
+| ![All VMs, light theme](screenshot-all-vms-light.jpeg) | ![All VMs, dark theme](screenshot-all-vms-dark.jpeg) |
+
+**One host of several**
+
+| Light | Dark |
+| --- | --- |
+| ![Single host, light theme](screenshot-host-light.jpeg) | ![Single host, dark theme](screenshot-host-dark.jpeg) |
 
 ---
 
@@ -132,7 +145,8 @@ tunnel) is closed.
 
 ### State
 
-There is no database. Configuration is the INI file; login sessions and VNC
+There is no database. Configuration is the INI file (plus, if host management
+is on, `data/hosts.json` and Webvirt's SSH files); login sessions and VNC
 sessions are kept **in memory**, which is why uvicorn runs with one worker. A
 restart or redeploy logs everyone out.
 
@@ -344,7 +358,7 @@ enabled = true
 - **Every VM needs a VNC graphics device** (`<graphics type='vnc' .../>`) for the
   console to work. SPICE-only VMs are listed and can be controlled, but have no
   console. If the VNC device has a password, the console asks for it.
-- **SSH hosts:** the key must be in the host's `authorized_keys`, and the
+- **SSH hosts from `config.ini`:** the key must be in the host's `authorized_keys`, and the
   host's key must be in your `~/.ssh/known_hosts` (run `ssh root@<host> true`
   once from the Docker host).
 - **Who can do what:** there are no roles. Everyone who can sign in (or
@@ -375,6 +389,7 @@ docker run -d --name webvirt \
   -p 8000:8000 \
   -v "$(pwd)/config.ini:/app/config.ini:ro" \
   -v "$HOME/.ssh:/root/.ssh:ro" \
+  -v "$(pwd)/data:/app/data" \
   webvirt
 ```
 
@@ -502,7 +517,7 @@ block aborts startup — the error names the offending `[section]`(s).
 |--------|----------------------------------------------|--------------------------------------------|
 | GET    | `/api/me`                                     | Current user, auth mode, groups            |
 | GET    | `/healthz`, `/api/healthz`                    | Liveness (public, no details)              |
-| GET    | `/api/hosts`                                  | All hosts with reachability                |
+| GET    | `/api/hosts`                                  | All hosts with reachability, and whether you may manage them |
 | GET    | `/api/hosts/{host}`                           | Single host detail                         |
 | GET    | `/api/hosts/{host}/vms`                       | VMs (domains) with power state             |
 | GET    | `/api/hosts/{host}/vms/{vm}`                  | Single VM info                             |
@@ -520,7 +535,14 @@ block aborts startup — the error names the offending `[section]`(s).
 | POST   | `/api/hosts/{host}/vms/{vm}/vnc`              | Create a VNC session → `{token, path, mode}` |
 | WS     | `/vnc/ws/{token}`                             | WebSocket-to-VNC relay (noVNC connects here) |
 | POST   | `/api/config/reload`                          | Reload the INI config without restart      |
+| GET    | `/api/admin/public-key`                       | Webvirt's SSH public key ¹                 |
+| POST   | `/api/admin/scan`                             | A host's SSH key fingerprints ¹            |
+| POST   | `/api/admin/test`                             | Try a connection without saving ¹          |
+| POST   | `/api/admin/hosts`                            | Add or edit a UI host ¹                    |
+| GET/DELETE | `/api/admin/hosts/{name}`                 | Read (no secrets) or remove a UI host ¹    |
 | GET/POST | `/login`, `/oauth2/callback`, `/logout`     | Sign-in / sign-out (depends on auth mode)  |
+
+¹ Only with `[host_management]` enabled (and, in OIDC mode, in `admin_groups`).
 
 ---
 
@@ -544,6 +566,8 @@ block aborts startup — the error names the offending `[section]`(s).
 │   │   ├── osinfo.py          # libosinfo OS list + virt-manager's hardware defaults
 │   │   ├── vnc_proxy.py       # VNC sessions: SSH tunnel or direct + WS↔TCP pump
 │   │   ├── ssh_agent.py       # loads per-host key_file into an ssh-agent
+│   │   ├── host_admin.py      # API for adding/editing/removing hosts
+│   │   ├── host_store.py      # UI hosts storage, SSH key and known_hosts
 │   │   └── routes.py          # REST routes
 │   ├── requirements.txt
 │   └── config.ini.example
@@ -552,9 +576,10 @@ block aborts startup — the error names the offending `[section]`(s).
 │   │   ├── App.tsx            # dashboard (hosts sidebar + VM table)
 │   │   ├── api.ts             # typed API client
 │   │   ├── components/        # HostSidebar, VmTable, VmStatsSheet, VmDetailsDialog, CreateVmWizard,
-│   │   │                      # VncConsole (+ detached window), XmlEditor, DefineVmDialog, UserMenu
+│   │   │                      # VncConsole (+ detached window), XmlEditor, DefineVmDialog, HostDialog,
+│   │   │                      # UserMenu
 │   │   ├── hooks/usePolling.ts
 │   │   └── components/ui/      # minimal shadcn-style primitives
 │   └── ...
-├── darkmode.jpeg / lightmode.jpeg   # screenshots
+├── screenshot-*.jpeg          # screenshots
 ```

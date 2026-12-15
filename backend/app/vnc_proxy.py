@@ -243,6 +243,8 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
         target_host = "127.0.0.1"
         target_port = local_port
 
+    # Report the method actually used for this connection (not the [vnc] setting).
+    actual_mode = "ssh" if use_tunnel else "direct"
     token = secrets.token_urlsafe(32)
     with _lock:
         _sessions[token] = {
@@ -251,13 +253,13 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
             "target_host": target_host,
             "target_port": target_port,
             "ssh_proc": ssh_proc,  # None in direct mode
-            "mode": "ssh" if use_tunnel else "direct",
+            "mode": actual_mode,
             "created_at": time.time(),
             "last_seen": time.time(),
             "owner_sid": owner_sid,
         }
     print(
-        f"[vnc] session created: host={host} vm={vm} mode={mode} "
+        f"[vnc] session created: host={host} vm={vm} mode={actual_mode} "
         f"target={target_host}:{target_port} vnc_port={vnc_port} listen={listen}",
         flush=True,
     )
@@ -265,7 +267,7 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
         "token": token,
         "path": f"/vnc/ws/{token}",
         "vnc_port": vnc_port,
-        "mode": mode,
+        "mode": actual_mode,
     }
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Expand,
+  ExternalLink,
   Keyboard,
   Loader2,
   Lock,
@@ -25,16 +26,35 @@ import type { RfbInstance } from "@novnc/novnc";
 
 type Phase = "opening" | "connecting" | "connected" | "error" | "need-password";
 
-export function VncConsole({
+/** Fit = scale the VM screen to the window; 1:1 = real size, scroll if larger. */
+type Scale = "fit" | "native";
+const SCALE_KEY = "webvirt.console.scale";
+const loadScale = (): Scale => (localStorage.getItem(SCALE_KEY) === "native" ? "native" : "fit");
+
+const TOOLBAR_BTN = "text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800";
+
+/** URL of the detached console window for a VM. */
+export function consoleUrl(host: string, vm: string) {
+  const u = new URL(window.location.href);
+  u.search = new URLSearchParams({ console: vm, host }).toString();
+  u.hash = "";
+  return u.toString();
+}
+
+/**
+ * Toolbar + noVNC screen, shared by the console dialog and the detached
+ * console window. Connects while mounted, disconnects on unmount.
+ */
+function ConsoleView({
   host,
   vm,
-  open,
-  onOpenChange,
+  onDetach,
+  extraButtons,
 }: {
   host: string;
-  vm: VmInfo | null;
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
+  vm: string;
+  onDetach?: (size: { w: number; h: number } | null) => void;
+  extraButtons?: React.ReactNode;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const consoleAreaRef = useRef<HTMLDivElement>(null);
@@ -42,11 +62,9 @@ export function VncConsole({
   const [phase, setPhase] = useState<Phase>("opening");
   const [errMsg, setErrMsg] = useState("");
   const [password, setPassword] = useState("");
-  const [fit, setFit] = useState(true); // scaleViewport on (fill container)
+  const [scale, setScale] = useState<Scale>(loadScale);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isMaximized, setIsMaximized] = useState(false); // fills browser viewport (not true fullscreen)
 
-  // Track native fullscreen changes (Esc/F11 exit handled by the browser).
   useEffect(() => {
     const onFs = () => setIsFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", onFs);
@@ -54,24 +72,22 @@ export function VncConsole({
   }, []);
 
   useEffect(() => {
-    if (!open || !vm) return;
     let cancelled = false;
     setPhase("opening");
     setErrMsg("");
 
     (async () => {
       try {
-        const session = await api.openVnc(host, vm.name);
+        const session = await api.openVnc(host, vm);
         if (cancelled) return;
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
         const url = `${proto}//${window.location.host}${session.path}`;
         setPhase("connecting");
         const RFB = (await import("@novnc/novnc")).default;
-        if (cancelled) return;
-        if (!containerRef.current) return;
+        if (cancelled || !containerRef.current) return;
         const rfb = new RFB(containerRef.current, url, {});
         rfbRef.current = rfb;
-        rfb.scaleViewport = fit;
+        rfb.scaleViewport = loadScale() === "fit";
         rfb.addEventListener("connect", () => {
           if (!cancelled) setPhase("connected");
         });
@@ -102,10 +118,9 @@ export function VncConsole({
         /* ignore */
       }
       rfbRef.current = null;
-      // leave native fullscreen if the dialog closes
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     };
-  }, [open, vm?.name, host]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [vm, host]);
 
   function submitPassword() {
     if (rfbRef.current && password) {
@@ -122,44 +137,165 @@ export function VncConsole({
     }
   }
 
-  function toggleFit() {
-    setFit((f) => {
-      const next = !f;
-      if (rfbRef.current) rfbRef.current.scaleViewport = next;
-      return next;
-    });
+  function toggleScale() {
+    const next: Scale = scale === "fit" ? "native" : "fit";
+    setScale(next);
+    localStorage.setItem(SCALE_KEY, next);
+    if (rfbRef.current) rfbRef.current.scaleViewport = next === "fit";
   }
 
   function toggleFullscreen() {
     const el = consoleAreaRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      el.requestFullscreen().catch(() => {});
-    }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else el.requestFullscreen().catch(() => {});
   }
 
-  function toggleMaximize() {
-    setIsMaximized((m) => !m);
-    // Let the new layout (full-viewport vs centered) apply, then nudge noVNC
-    // to rescale to the resized container. Re-assigning scaleViewport triggers
-    // noVNC's internal _updateScale(); a window resize event is a backup.
-    setTimeout(() => {
-      const rfb = rfbRef.current;
-      if (rfb) rfb.scaleViewport = fit;
-      window.dispatchEvent(new Event("resize"));
-    }, 60);
+  /** The VM's real screen size, used to size the detached window. */
+  function screenSize() {
+    const c = containerRef.current?.querySelector("canvas");
+    return c && c.width > 0 ? { w: c.width, h: c.height } : null;
   }
 
-  // Class for the dialog surface: centered modal (default) vs full-viewport.
-  // "Maximize" expands within the page (browser chrome stays visible), unlike
-  // the native Fullscreen button.
+  const connected = phase === "connected";
+
+  return (
+    <div className="flex flex-col flex-1 min-h-0">
+      <div className="px-3 py-1.5 border-b border-zinc-800 bg-zinc-900 flex items-center gap-1.5 shrink-0">
+        <Button
+          size="xs"
+          variant="secondary"
+          onClick={sendCtrlAltDel}
+          disabled={!connected}
+          title="Send Ctrl+Alt+Del to the VM"
+          className="text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border-zinc-700"
+        >
+          <Keyboard className="h-3.5 w-3.5" /> Ctrl+Alt+Del
+        </Button>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={toggleScale}
+          disabled={!connected}
+          title={
+            scale === "fit"
+              ? "Fit: the screen is scaled to the window. Click for 1:1."
+              : "1:1: real size, scroll when the window is smaller. Click to fit."
+          }
+          className={TOOLBAR_BTN}
+        >
+          <Scaling className="h-3.5 w-3.5" /> {scale === "fit" ? "Fit" : "1:1"}
+        </Button>
+        <div className="ml-auto flex items-center gap-1.5">
+          {onDetach && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => onDetach(screenSize())}
+              title="Open the console in its own window"
+              className={TOOLBAR_BTN}
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Detach
+            </Button>
+          )}
+          {extraButtons}
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={toggleFullscreen}
+            disabled={!connected}
+            title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (Esc to exit)"}
+            className={TOOLBAR_BTN}
+          >
+            {isFullscreen ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
+            {isFullscreen ? "Exit" : "Fullscreen"}
+          </Button>
+        </div>
+      </div>
+
+      {/* Console area (also the fullscreen target). In 1:1 mode noVNC's own
+          screen element scrolls when the VM screen is larger than this area. */}
+      <div ref={consoleAreaRef} className="relative bg-black flex-1 min-h-0 overflow-hidden">
+        <div ref={containerRef} className="absolute inset-0" />
+        {phase !== "connected" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-zinc-300 bg-black/60">
+            {phase === "opening" || phase === "connecting" ? (
+              <>
+                <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+                <span className="text-sm">
+                  {phase === "opening" ? "Requesting a console session…" : "Connecting to the VM's screen…"}
+                </span>
+              </>
+            ) : phase === "need-password" ? (
+              <div className="flex flex-col items-center gap-2">
+                <Lock className="h-5 w-5 text-amber-400" />
+                <div className="text-sm">VNC password required</div>
+                <div className="flex gap-2">
+                  <Input
+                    type="password"
+                    autoFocus
+                    placeholder="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && submitPassword()}
+                    className="h-8 w-48 bg-zinc-900 border-zinc-700 text-zinc-100"
+                  />
+                  <Button size="sm" onClick={submitPassword}>
+                    Submit
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm text-red-400 px-6 text-center max-w-md">
+                {errMsg || "Failed to open VNC console"}
+                <div className="text-xs text-zinc-500 mt-2">
+                  Make sure the VM is running and has a VNC display.
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Open (or focus) the detached console window for a VM. */
+export function openDetachedConsole(host: string, vm: string, size: { w: number; h: number } | null) {
+  const TOOLBAR_H = 40;
+  const w = Math.min(size ? size.w : 1024, window.screen.availWidth - 40);
+  const h = Math.min((size ? size.h : 768) + TOOLBAR_H, window.screen.availHeight - 60);
+  // One window per VM: opening it again focuses the existing one.
+  const name = `webvirt-console-${host}-${vm}`.replace(/[^A-Za-z0-9_-]/g, "_");
+  const win = window.open(consoleUrl(host, vm), name, `popup,width=${w},height=${h}`);
+  win?.focus();
+  return !!win;
+}
+
+/** Console as a dialog inside the app. */
+export function VncConsole({
+  host,
+  vm,
+  open,
+  onOpenChange,
+}: {
+  host: string;
+  vm: VmInfo | null;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  function detach(size: { w: number; h: number } | null) {
+    if (!vm) return;
+    // Close this console first so the VM's screen is not shared by two viewers.
+    onOpenChange(false);
+    openDetachedConsole(host, vm.name, size);
+  }
+
   const contentClass = isMaximized
     ? "fixed inset-0 left-0 top-0 right-0 bottom-0 z-50 w-screen h-screen max-w-none translate-x-0 translate-y-0 p-0 rounded-none sm:rounded-none overflow-hidden gap-0 flex flex-col"
     : "sm:max-w-6xl w-[96vw] h-[88vh] p-0 overflow-hidden gap-0 flex flex-col";
-
-  const connected = phase === "connected";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -170,107 +306,44 @@ export function VncConsole({
             VNC console — {vm?.name}
             <span className="text-zinc-500 font-normal">· {host}</span>
           </DialogTitle>
-          <DialogDescription className="sr-only">
-            noVNC session tunnelled through a WebSocket-to-VNC proxy (websockify-equivalent) over qemu+ssh
-          </DialogDescription>
+          <DialogDescription className="sr-only">VNC console of the virtual machine</DialogDescription>
         </DialogHeader>
-
-        {/* Toolbar */}
-        <div className="px-3 py-1.5 border-b bg-zinc-900/60 flex items-center gap-1.5 shrink-0">
-          <Button
-            size="xs"
-            variant="secondary"
-            onClick={sendCtrlAltDel}
-            disabled={!connected}
-            title="Send Ctrl+Alt+Del to the VM"
-            className="text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border-zinc-700"
-          >
-            <Keyboard className="h-3.5 w-3.5" /> Ctrl+Alt+Del
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={toggleFit}
-            disabled={!connected}
-            title={fit ? "Currently Fit (scaled to window). Click for 1:1." : "Currently 1:1 (native). Click to Fit."}
-            className="text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"
-          >
-            <Scaling className="h-3.5 w-3.5" /> {fit ? "Fit" : "1:1"}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={toggleMaximize}
-            disabled={!connected}
-            title={isMaximized ? "Restore to centered window" : "Fill browser window"}
-            className="text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ml-auto"
-          >
-            {isMaximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            {isMaximized ? "Restore" : "Maximize"}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={toggleFullscreen}
-            disabled={!connected}
-            title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (Esc/F11 to exit)"}
-            className="text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800"
-          >
-            {isFullscreen ? <Shrink className="h-3.5 w-3.5" /> : <Expand className="h-3.5 w-3.5" />}
-            {isFullscreen ? "Exit" : "Fullscreen"}
-          </Button>
-        </div>
-
-        {/* Console area (also the fullscreen target) */}
-        <div ref={consoleAreaRef} className="relative bg-black flex-1 overflow-hidden">
-          <div ref={containerRef} className="absolute inset-0" />
-          {phase !== "connected" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-zinc-300 bg-black/60">
-              {phase === "opening" || phase === "connecting" ? (
-                <>
-                  <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-                  <span className="text-sm">
-                    {phase === "opening"
-                      ? "Requesting VNC session from backend…"
-                      : "Opening WebSocket-to-VNC tunnel (qemu+ssh)…"}
-                  </span>
-                </>
-              ) : phase === "need-password" ? (
-                <div className="flex flex-col items-center gap-2">
-                  <Lock className="h-5 w-5 text-amber-400" />
-                  <div className="text-sm">VNC password required</div>
-                  <div className="flex gap-2">
-                    <Input
-                      type="password"
-                      autoFocus
-                      placeholder="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && submitPassword()}
-                      className="h-8 w-48 bg-zinc-900 border-zinc-700 text-zinc-100"
-                    />
-                    <Button size="sm" onClick={submitPassword}>Submit</Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-sm text-red-400 px-6 text-center max-w-md">
-                  {errMsg || "Failed to open VNC console"}
-                  <div className="text-xs text-zinc-500 mt-2">
-                    Make sure the VM is running, libvirt exposed a VNC device, and the SSH
-                    tunnel to the host succeeded.
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-          {/* subtle hint when connected + fullscreen available */}
-          {connected && (
-            <div className="pointer-events-none absolute bottom-2 right-2 text-[12px] text-zinc-500 bg-black/40 px-1.5 py-0.5 rounded">
-              Esc to exit fullscreen
-            </div>
-          )}
-        </div>
+        {open && vm && (
+          <ConsoleView
+            host={host}
+            vm={vm.name}
+            onDetach={detach}
+            extraButtons={
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setIsMaximized((m) => !m);
+                  setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
+                }}
+                title={isMaximized ? "Restore" : "Fill the browser window"}
+                className={TOOLBAR_BTN}
+              >
+                {isMaximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                {isMaximized ? "Restore" : "Maximize"}
+              </Button>
+            }
+          />
+        )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Full-page console for the detached window (?console=<vm>&host=<host>). */
+export function ConsolePage({ host, vm }: { host: string; vm: string }) {
+  useEffect(() => {
+    document.title = `${vm} — console`;
+    document.documentElement.classList.add("dark");
+  }, [vm]);
+  return (
+    <div className="h-screen w-screen flex flex-col bg-black text-zinc-100">
+      <ConsoleView host={host} vm={vm} />
+    </div>
   );
 }

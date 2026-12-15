@@ -24,9 +24,10 @@ from starlette.requests import Request as StarletteRequest
 
 from .config import get_config
 from .passwords import verify_password
-from .oidc import OidcClient, TokenSet, gen_code_verifier, gen_state
+from .oidc import OidcClient, TokenSet, gen_code_verifier, gen_nonce, gen_state
 
 COOKIE_NAME = "webvirt_sid"
+STATE_COOKIE = "webvirt_oidc_state"  # binds the login to the browser that started it
 PENDING_TTL = 600  # seconds
 SESSION_TTL = 8 * 3600  # idle timeout
 
@@ -46,22 +47,23 @@ class SessionStore:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sessions: Dict[str, Session] = {}
-        self._pending: Dict[str, dict] = {}  # state -> {verifier, ts}
+        self._pending: Dict[str, dict] = {}  # state -> {verifier, nonce, ts}
 
-    # ---- pending auth (state + PKCE verifier) ---------------------
-    def add_pending(self, state: str, verifier: Optional[str]) -> None:
+    # ---- pending auth (state + PKCE verifier + nonce) --------------
+    def add_pending(self, state: str, verifier: Optional[str], nonce: str) -> None:
         self._gc_pending()
         with self._lock:
-            self._pending[state] = {"verifier": verifier, "ts": time.time()}
+            if len(self._pending) > 10000:  # bound memory if /login is hammered
+                self._pending.clear()
+            self._pending[state] = {"verifier": verifier, "nonce": nonce, "ts": time.time()}
 
-    def take_pending(self, state: str) -> Optional[str]:
+    def take_pending(self, state: str) -> Optional[dict]:
+        """Return {verifier, nonce} for a known, unexpired state (single use)."""
         with self._lock:
             entry = self._pending.pop(state, None)
-        if not entry:
+        if not entry or time.time() - entry["ts"] > PENDING_TTL:
             return None
-        if time.time() - entry["ts"] > PENDING_TTL:
-            return None
-        return entry["verifier"]
+        return entry
 
     def _gc_pending(self) -> None:
         now = time.time()
@@ -373,15 +375,16 @@ def _local_login_page(error: str = "", status: int = 200) -> HTMLResponse:
 
 # ---- routes ----------------------------------------------------------------
 
-def _auth_denied_page(message: str) -> HTMLResponse:
-    """Render a clear, styled 'access denied' page (returned to the browser at
-    /oauth2/callback when group-based access control rejects a login)."""
+def _message_page(title: str, message: str, status: int) -> HTMLResponse:
+    """A small styled error page for the login flow. Messages are generic on
+    purpose: the details go to the container log, not to the browser."""
     import html as _html
     safe = _html.escape(message)
+    safe_title = _html.escape(title)
     body = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Access denied — Webvirt</title>
+<title>{safe_title} — Webvirt</title>
 <style>
   body {{ font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          background:#0b0b0c; color:#e5e7eb; margin:0;
@@ -394,11 +397,21 @@ def _auth_denied_page(message: str) -> HTMLResponse:
   a:hover {{ text-decoration:underline; }}
 </style></head>
 <body><div class="box">
-  <h1>Access denied</h1>
+  <h1>{safe_title}</h1>
   <p>{safe}</p>
-  <p style="margin-top:18px"><a href="/logout">Switch account / log out</a></p>
+  <p style="margin-top:18px"><a href="/logout">Try again / switch account</a></p>
 </div></body></html>"""
-    return HTMLResponse(status_code=403, content=body)
+    return HTMLResponse(status_code=status, content=body, headers={"Cache-Control": "no-store"})
+
+
+def _login_failed(reason: str, status: int = 400) -> HTMLResponse:
+    print(f"[auth] OIDC login FAILED: {reason}", flush=True)
+    return _message_page(
+        "Sign-in failed",
+        "Sign-in could not be completed. Please try again; if it keeps failing, "
+        "contact your administrator.",
+        status,
+    )
 
 
 def mount_me_route(app: FastAPI) -> None:
@@ -441,12 +454,33 @@ def mount_auth_routes(app: FastAPI) -> None:
             if current_session(request):
                 return RedirectResponse("/", status_code=302)
             return _local_login_page()
+        # The state cookie must be set on the same host the IdP will send the
+        # browser back to, so start the login on redirect_url's host (once —
+        # ?r=1 stops a loop if a proxy rewrites the Host header).
+        from urllib.parse import urlparse
+        target = urlparse(cfg.oidc.redirect_url)
+        if (
+            target.netloc
+            and request.url.netloc.lower() != target.netloc.lower()
+            and request.query_params.get("r") != "1"
+        ):
+            return RedirectResponse(f"{target.scheme}://{target.netloc}/login?r=1", status_code=302)
         client = _get_client()
         state = gen_state()
+        nonce = gen_nonce()
         verifier = gen_code_verifier() if cfg.oidc.is_public else None
-        store.add_pending(state, verifier)
-        url = client.build_auth_url(state, verifier)
-        return RedirectResponse(url, status_code=302)
+        try:
+            url = client.build_auth_url(state, verifier, nonce)
+        except Exception as e:
+            return _login_failed(f"cannot reach the identity provider: {e}", 503)
+        store.add_pending(state, verifier, nonce)
+        resp = RedirectResponse(url, status_code=302)
+        resp.set_cookie(
+            STATE_COOKIE, state, max_age=PENDING_TTL, httponly=True,
+            secure=cfg.oidc.redirect_url.lower().startswith("https://"),
+            samesite="lax", path="/",
+        )
+        return resp
 
     @app.post("/login")
     async def login_post(request: Request):
@@ -484,25 +518,24 @@ def mount_auth_routes(app: FastAPI) -> None:
         if cfg.auth.mode != "oidc":
             return RedirectResponse("/login", status_code=302)
         if error:
-            return JSONResponse(
-                {"detail": f"OIDC error: {error} - {error_description}"},
-                status_code=400,
-            )
+            return _login_failed(f"IdP returned error={error[:100]!r} description={error_description[:300]!r}")
         if not code or not state:
-            return JSONResponse({"detail": "missing code/state"}, status_code=400)
-        verifier = store.take_pending(state)
-        if verifier is None and cfg.oidc.is_public:
-            return JSONResponse({"detail": "invalid or expired state (PKCE verifier missing)"}, status_code=400)
-        if verifier is None:
-            # confidential flow: state must still be recognised
-            return JSONResponse({"detail": "invalid or expired state"}, status_code=400)
+            return _login_failed("callback without code/state")
+        if not hmac.compare_digest(request.cookies.get(STATE_COOKIE, ""), state):
+            return _login_failed("state does not match this browser's login (missing/mismatched state cookie)")
+        pending = store.take_pending(state)
+        if pending is None:
+            return _login_failed("unknown or expired state")
+        verifier = pending["verifier"]
+        if cfg.oidc.is_public and not verifier:
+            return _login_failed("PKCE verifier missing for public client")
         client = _get_client()
         try:
             tokens = client.exchange_code(code, verifier)
+            claims = client.verify_id_token(tokens.id_token, pending["nonce"])
         except Exception as e:
-            return JSONResponse({"detail": f"token exchange failed: {e}"}, status_code=400)
-        groups = client.extract_groups(tokens)
-        claims = client.decode_id_token(tokens.id_token) if tokens.id_token else {}
+            return _login_failed(str(e))
+        groups = client.extract_groups(claims, tokens)
         username = client._username_from_claims(claims)
 
         # ---- group-based access control ----------------------------------
@@ -517,10 +550,11 @@ def mount_auth_routes(app: FastAPI) -> None:
                     f"groups_claim={cfg.oidc.groups_claim} allowed_groups={allowed}",
                     flush=True,
                 )
-                return _auth_denied_page(
-                    "Access denied: the identity provider did not return a groups "
-                    f"claim ('{cfg.oidc.groups_claim}'), and group-based access "
-                    "control is enabled. Contact your administrator."
+                return _message_page(
+                    "Access denied",
+                    "Your account is not allowed to use this application. "
+                    "Contact your administrator.",
+                    403,
                 )
             if not (set(groups) & set(allowed)):
                 print(
@@ -528,14 +562,18 @@ def mount_auth_routes(app: FastAPI) -> None:
                     f"allowed_groups={allowed}",
                     flush=True,
                 )
-                return _auth_denied_page(
-                    "Access denied: your account is not in an authorized group. "
-                    f"Allowed: {', '.join(allowed)}."
+                return _message_page(
+                    "Access denied",
+                    "Your account is not allowed to use this application. "
+                    "Contact your administrator.",
+                    403,
                 )
 
+        print(f"[auth] OIDC login ok user={username!r} groups={groups}", flush=True)
         session = store.create(username, groups, tokens, kind="oidc")
         resp = RedirectResponse("/", status_code=302)
         set_session_cookie(resp, session.sid, request)
+        resp.delete_cookie(STATE_COOKIE, path="/")
         return resp
 
     @app.get("/logout")

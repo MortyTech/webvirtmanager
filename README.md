@@ -125,6 +125,16 @@ mode = ssh
 (`webvirt.example.com`, `keycloak.example.com`) — replace them with the real
 addresses of **your** Webvirt instance and **your** IdP.
 
+- **State is bound to the browser** with a short-lived `HttpOnly` cookie, so a
+  callback started in another browser is rejected (login CSRF).
+- **The ID token is verified**: signature against the IdP's JWKS (`jwks_uri`
+  from discovery; asymmetric algorithms only — `none` and `HS*` are refused),
+  `iss` = the configured issuer, `aud` = `client_id`, `exp`/`iat` (60 s clock
+  skew), and a per-login **`nonce`**. Groups and the username come only from the
+  verified token (or from userinfo when its `sub` matches).
+- **Login errors are generic in the browser** ("Sign-in failed" / "Access
+  denied", without IdP error text or the allowed group names). The details are
+  in the container log: `[auth] OIDC login FAILED: ...` and `[auth] DENY ...`.
 - **`redirect_url`** — the exact URL the IdP redirects the browser back to after
   login. It is the public address users hit Webvirt at, with the fixed
   `/oauth2/callback` path, and it **must match byte-for-byte** the redirect URI

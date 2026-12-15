@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -19,8 +18,13 @@ from typing import Dict, Optional
 from urllib.parse import urlencode, urlparse
 
 import httpx
+import jwt
 
 from .config import OidcConfig
+
+# Only asymmetric signatures are accepted for ID tokens ("none" and HS* never).
+_ALLOWED_ALGS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]
+_CLOCK_SKEW = 60  # seconds
 
 
 class OidcError(RuntimeError):
@@ -35,6 +39,7 @@ class Discovery:
     end_session_endpoint: str = ""
     jwks_uri: str = ""
     issuer: str = ""
+    id_token_algs: list = field(default_factory=list)
     fetched_at: float = 0.0
 
 
@@ -75,11 +80,16 @@ def gen_state() -> str:
     return secrets.token_urlsafe(32)
 
 
+def gen_nonce() -> str:
+    return secrets.token_urlsafe(32)
+
+
 class OidcClient:
     def __init__(self, cfg: OidcConfig) -> None:
         self.cfg = cfg
         self._discovery: Optional[Discovery] = None
         self._discovery_lock = __import__("threading").Lock()
+        self._jwks: Optional[jwt.PyJWKClient] = None
 
     # ---- discovery --------------------------------------------------
     def discovery(self, force: bool = False) -> Discovery:
@@ -102,20 +112,31 @@ class OidcClient:
                 end_session_endpoint=d.get("end_session_endpoint", ""),
                 jwks_uri=d.get("jwks_uri", ""),
                 issuer=d.get("issuer", self.cfg.issuer),
+                id_token_algs=list(d.get("id_token_signing_alg_values_supported") or []),
                 fetched_at=time.time(),
             )
             if not self._discovery.authorization_endpoint or not self._discovery.token_endpoint:
                 raise OidcError("Discovery document missing authorization_endpoint/token_endpoint")
+            if not self._discovery.jwks_uri:
+                raise OidcError("Discovery document missing jwks_uri (needed to verify ID tokens)")
+            if self._discovery.issuer.rstrip("/") != self.cfg.issuer.rstrip("/"):
+                raise OidcError(
+                    f"Discovery issuer '{self._discovery.issuer}' does not match configured "
+                    f"issuer '{self.cfg.issuer}'"
+                )
+            # PyJWKClient caches the key set and refetches when it sees a new key id.
+            self._jwks = jwt.PyJWKClient(self._discovery.jwks_uri, cache_keys=True, timeout=10)
             return self._discovery
 
     # ---- auth request ----------------------------------------------
-    def build_auth_url(self, state: str, code_verifier: Optional[str]) -> str:
+    def build_auth_url(self, state: str, code_verifier: Optional[str], nonce: str) -> str:
         d = self.discovery()
         params: Dict[str, str] = {
             "response_type": "code",
             "client_id": self.cfg.client_id,
             "redirect_uri": self.cfg.redirect_url,  # verbatim from config
             "state": state,
+            "nonce": nonce,
             "scope": self.cfg.scope,
         }
         if code_verifier:
@@ -144,7 +165,7 @@ class OidcClient:
         except Exception as e:
             raise OidcError(f"token endpoint unreachable: {e}") from e
         if r.status_code >= 400:
-            raise OidcError(f"token exchange failed: {r.status_code} {r.text}")
+            raise OidcError(f"token exchange failed: {r.status_code} {r.text[:500]}")
         tok = r.json()
         return TokenSet(
             access_token=tok.get("access_token", ""),
@@ -198,31 +219,46 @@ class OidcClient:
             return {}
         return r.json()
 
-    @staticmethod
-    def decode_id_token(id_token: str) -> Dict:
-        """Decode the ID token *without* signature verification.
+    def verify_id_token(self, id_token: str, nonce: str) -> Dict:
+        """Verify the ID token and return its claims.
 
-        The token is received directly from the token endpoint over TLS
-        (server-side), not from the browser, so signature verification is not
-        required for correctness here. The claims are trusted as coming from
-        the IdP. JWKS verification can be added later.
+        Checks the signature against the IdP's JWKS (asymmetric algorithms
+        only), and the iss, aud (= client_id), exp, iat and nonce claims.
+        Raises OidcError on any failure.
         """
+        if not id_token:
+            raise OidcError("token response has no id_token (is 'openid' in the scope?)")
+        d = self.discovery()
+        algs = [a for a in (d.id_token_algs or ["RS256"]) if a in _ALLOWED_ALGS] or ["RS256"]
         try:
-            _, payload, _ = id_token.split(".")
-            padding = "=" * (-len(payload) % 4)
-            decoded = base64.urlsafe_b64decode(payload + padding)
-            return json.loads(decoded)
-        except Exception:
-            return {}
+            key = self._jwks.get_signing_key_from_jwt(id_token)
+            claims = jwt.decode(
+                id_token,
+                key.key,
+                algorithms=algs,
+                audience=self.cfg.client_id,
+                issuer=d.issuer,
+                leeway=_CLOCK_SKEW,
+                options={"require": ["iss", "aud", "exp", "iat", "sub"]},
+            )
+        except Exception as e:
+            raise OidcError(f"ID token verification failed: {e}") from e
+        # With several audiences the token must be issued to us (azp).
+        aud = claims.get("aud")
+        if isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != self.cfg.client_id:
+            raise OidcError("ID token verification failed: azp does not match client_id")
+        if not nonce or not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
+            raise OidcError("ID token verification failed: nonce mismatch")
+        return claims
 
-    def extract_groups(self, tokens: TokenSet) -> list:
+    def extract_groups(self, claims: Dict, tokens: TokenSet) -> list:
+        """Groups from the verified ID token claims, else from userinfo."""
         claim = self.cfg.groups_claim or "groups"
-        claims: Dict = {}
-        if tokens.id_token:
-            claims = self.decode_id_token(tokens.id_token) or {}
+        claims = dict(claims)
         if claim not in claims and tokens.access_token:
             ui = self.userinfo(tokens.access_token)
-            if isinstance(ui, dict):
+            # userinfo must be about the same user as the ID token.
+            if isinstance(ui, dict) and ui.get("sub") == claims.get("sub"):
                 claims.update(ui)
         val = claims.get(claim, [])
         if isinstance(val, str):

@@ -61,6 +61,9 @@ export interface VmInfo {
   persistent: boolean;
 }
 
+/** A VM plus the host it lives on. */
+export type VmRow = VmInfo & { host: string };
+
 export interface DiskStat {
   device: string;
   rd_req?: number;

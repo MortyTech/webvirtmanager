@@ -23,6 +23,8 @@ A containerized web app that does what `virt-manager` does, but in the browser:
 
 - Host list with reachability status (probed via libvirt `openReadOnly`).
 - Per-host VM (domain) list with live power state.
+- **All VMs** view: every host's VMs in one list with a Host column, sorting
+  on every column, a host filter and a name search.
 - Per-VM actions: **power on**, **power off** (hard), **soft shutdown** (ACPI),
   **hard reset** (force reboot), **soft reboot** (ACPI), and **open VNC console**.
 - **VM details** (click a VM name): grouped like virt-manager's hardware view —

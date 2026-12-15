@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MonitorPlay, RefreshCw, ShieldCheck, Server } from "lucide-react";
 import { HostSidebar } from "@/components/HostSidebar";
 import { HostDialog } from "@/components/HostDialog";
@@ -17,7 +17,7 @@ import { Toaster, toast } from "@/components/ui/toast";
 import { Spinner } from "@/components/ui/misc";
 import { api, redirectToLogin, ApiError } from "@/api";
 import { usePolling } from "@/hooks/usePolling";
-import type { HostStatus, MeResponse, VmInfo } from "@/types";
+import type { HostStatus, MeResponse, VmRow } from "@/types";
 
 export default function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
@@ -29,17 +29,18 @@ export default function App() {
   });
 
   const [selectedHost, setSelectedHost] = useState<string>("");
-  const [vmList, setVmList] = useState<VmInfo[]>([]);
+  const [vmList, setVmList] = useState<VmRow[]>([]);
+  const [allView, setAllView] = useState(() => localStorage.getItem("webvirt.view") === "all");
   const [vmLoading, setVmLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [statsVm, setStatsVm] = useState<VmInfo | null>(null);
+  const [statsVm, setStatsVm] = useState<VmRow | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
-  const [detailsVm, setDetailsVm] = useState<VmInfo | null>(null);
+  const [detailsVm, setDetailsVm] = useState<VmRow | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [vncVm, setVncVm] = useState<VmInfo | null>(null);
+  const [vncVm, setVncVm] = useState<VmRow | null>(null);
   const [vncOpen, setVncOpen] = useState(false);
-  const [xmlVm, setXmlVm] = useState<VmInfo | null>(null);
+  const [xmlVm, setXmlVm] = useState<VmRow | null>(null);
   const [xmlOpen, setXmlOpen] = useState(false);
   const [defineOpen, setDefineOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -70,41 +71,54 @@ export default function App() {
     }
   }, [hostsPoll.data, selectedHost]);
 
-  // ---- VM list for selected host ------------------------------------------
+  // ---- VM list: one host, or every reachable host ("All VMs") -------------
+  const hosts = hostsPoll.data?.hosts ?? [];
+  // The hosts to list, as a string so the effect only re-runs when they change.
+  const targets = allView
+    ? hosts.filter((h) => h.reachable).map((h) => h.host).join("\n")
+    : selectedHost;
+  const listSeq = useRef(0);
+
   const refreshVmList = useCallback(async () => {
-    if (!selectedHost) {
-      setVmList([]);
-      return;
-    }
-    setVmLoading(true);
-    try {
-      const r = await api.vms(selectedHost);
-      setVmList(r.vms);
-    } catch (e) {
-      setVmList([]);
-      toast({ title: "Failed to load VMs", description: e instanceof Error ? e.message : String(e), variant: "error" });
-    } finally {
-      setVmLoading(false);
-    }
-  }, [selectedHost]);
+    const seq = ++listSeq.current; // a slower, older request must not win
+    const names = targets ? targets.split("\n") : [];
+    setVmLoading(names.length > 0);
+    const results = await Promise.allSettled(names.map((n) => api.vms(n)));
+    if (seq !== listSeq.current) return;
+    setVmList(
+      results.flatMap((r, i) => (r.status === "fulfilled" ? r.value.vms.map((v) => ({ ...v, host: names[i] })) : []))
+    );
+    setVmLoading(false);
+    results.forEach((r, i) => {
+      if (r.status === "rejected")
+        toast({
+          title: `Failed to load VMs of ${names[i]}`,
+          description: r.reason instanceof Error ? r.reason.message : String(r.reason),
+          variant: "error",
+        });
+    });
+  }, [targets]);
+  const refreshRef = useRef(refreshVmList);
+  refreshRef.current = refreshVmList;
 
   useEffect(() => {
-    if (!selectedHost) {
-      setVmList([]);
-      return;
-    }
+    setVmList([]);
     refreshVmList();
     const id = setInterval(refreshVmList, 15_000);
     return () => clearInterval(id);
-  }, [selectedHost, refreshVmList]);
+  }, [refreshVmList]);
+
+  function showView(all: boolean) {
+    setAllView(all);
+    localStorage.setItem("webvirt.view", all ? "all" : "host");
+  }
 
   // ---- actions ------------------------------------------------------------
-  async function handleExportXml(vm: VmInfo) {
-    if (!selectedHost) return;
-    const key = `${vm.name}:*`;
+  async function handleExportXml(vm: VmRow) {
+    const key = `${vm.host}:${vm.name}`;
     setBusyKey(key);
     try {
-      const r = await api.dumpXml(selectedHost, vm.name);
+      const r = await api.dumpXml(vm.host, vm.name);
       const blob = new Blob([r.xml], { type: "application/xml;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -114,7 +128,7 @@ export default function App() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      toast({ title: `Exported ${vm.name}.xml`, description: `${selectedHost} · virsh dumpxml (live)` });
+      toast({ title: `Exported ${vm.name}.xml`, description: `${vm.host} · virsh dumpxml (live)` });
     } catch (e) {
       toast({ title: `Export failed`, description: e instanceof Error ? e.message : String(e), variant: "error" });
     } finally {
@@ -122,22 +136,14 @@ export default function App() {
     }
   }
 
-  async function handleAction(vm: VmInfo, action: string) {
-    if (!selectedHost) return;
-    const key = `${vm.name}:*`;
+  async function handleAction(vm: VmRow, action: string) {
+    const key = `${vm.host}:${vm.name}`;
     setBusyKey(key);
-    toast({ title: `${action} → ${vm.name}`, description: `Dispatched to ${selectedHost} via libvirt` });
+    toast({ title: `${action} → ${vm.name}`, description: `Dispatched to ${vm.host} via libvirt` });
     try {
-      await api.action(selectedHost, vm.name, action);
+      await api.action(vm.host, vm.name, action);
       // refresh VM list to reflect new state shortly after
-      setTimeout(async () => {
-        try {
-          const r = await api.vms(selectedHost);
-          setVmList(r.vms);
-        } catch {
-          /* ignore */
-        }
-      }, 800);
+      setTimeout(() => refreshRef.current(), 800);
     } catch (e) {
       toast({ title: `Action failed`, description: e instanceof Error ? e.message : String(e), variant: "error" });
     } finally {
@@ -162,7 +168,6 @@ export default function App() {
   }
 
   // ---- render -------------------------------------------------------------
-  const hosts = hostsPoll.data?.hosts ?? [];
   const selectedHostObj = hosts.find((h) => h.host === selectedHost) || null;
 
   if (meLoading) {
@@ -212,7 +217,12 @@ export default function App() {
           <HostSidebar
             hosts={hosts}
             selected={selectedHost}
-            onSelect={setSelectedHost}
+            onSelect={(name) => {
+              setSelectedHost(name);
+              showView(false);
+            }}
+            allView={allView}
+            onAllView={() => showView(true)}
             canManage={!!hostsPoll.data?.can_manage}
             onAdd={() => setHostDialog({ open: true, edit: null })}
             onEdit={(name) => setHostDialog({ open: true, edit: name })}
@@ -220,6 +230,7 @@ export default function App() {
           />
           <VmTable
             host={selectedHostObj}
+            allHosts={allView ? hosts : null}
             vms={vmList}
             loading={vmLoading}
             onAction={handleAction}
@@ -256,10 +267,10 @@ export default function App() {
         </div>
       </footer>
 
-      <VmStatsSheet host={selectedHost} vm={statsVm} open={statsOpen} onOpenChange={setStatsOpen} />
-      <VmDetailsDialog host={selectedHost} vm={detailsVm} open={detailsOpen} onOpenChange={setDetailsOpen} />
-      <VncConsole host={selectedHost} vm={vncVm} open={vncOpen} onOpenChange={setVncOpen} />
-      <XmlEditor host={selectedHost} vm={xmlVm} open={xmlOpen} onOpenChange={setXmlOpen} />
+      <VmStatsSheet host={statsVm?.host ?? ""} vm={statsVm} open={statsOpen} onOpenChange={setStatsOpen} />
+      <VmDetailsDialog host={detailsVm?.host ?? ""} vm={detailsVm} open={detailsOpen} onOpenChange={setDetailsOpen} />
+      <VncConsole host={vncVm?.host ?? ""} vm={vncVm} open={vncOpen} onOpenChange={setVncOpen} />
+      <XmlEditor host={xmlVm?.host ?? ""} vm={xmlVm} open={xmlOpen} onOpenChange={setXmlOpen} />
       <DefineVmDialog host={selectedHost} open={defineOpen} onOpenChange={setDefineOpen} onDefined={refreshVmList} />
       <CreateVmWizard host={selectedHost} open={createOpen} onOpenChange={setCreateOpen} onCreated={refreshVmList} />
       <HostDialog

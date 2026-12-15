@@ -10,13 +10,15 @@ import { Plus,
   Power,
   RefreshCw,
   RotateCcw,
+  Search,
   Square,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/misc";
-import type { HostStatus, VmInfo } from "@/types";
+import { Input } from "@/components/ui/input";
+import type { HostStatus, VmRow } from "@/types";
 import { cn, formatKiB } from "@/lib/utils";
 
 const STATE_STYLES: Record<string, string> = {
@@ -40,10 +42,43 @@ const STATE_ORDER: Record<string, number> = {
   crashed: 6,
 };
 
-type SortKey = "name" | "state";
+type SortKey = "name" | "host" | "state" | "vcpu" | "memory";
+
+function compare(a: VmRow, b: VmRow, key: SortKey): number {
+  switch (key) {
+    case "name":
+      return a.name.localeCompare(b.name);
+    case "host":
+      return a.host.localeCompare(b.host);
+    case "state":
+      return (STATE_ORDER[a.state] ?? 99) - (STATE_ORDER[b.state] ?? 99);
+    case "vcpu":
+      return a.vcpu - b.vcpu;
+    case "memory":
+      return a.max_memory_kib - b.max_memory_kib;
+  }
+}
+
+/** Remembered in the browser: sort order and the host filter of "All VMs". */
+function useStored<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const v = localStorage.getItem(key);
+      return v ? (JSON.parse(v) as T) : initial;
+    } catch {
+      return initial;
+    }
+  });
+  const set = (v: T) => {
+    setValue(v);
+    localStorage.setItem(key, JSON.stringify(v));
+  };
+  return [value, set] as const;
+}
 
 export function VmTable({
   host,
+  allHosts,
   vms,
   loading,
   onAction,
@@ -57,41 +92,53 @@ export function VmTable({
   busyKey,
 }: {
   host: HostStatus | null;
-  vms: VmInfo[];
+  /** Set in the "All VMs" view: every host; adds the Host column and filter. */
+  allHosts: HostStatus[] | null;
+  vms: VmRow[];
   loading: boolean;
-  onAction: (vm: VmInfo, action: string) => void;
-  onStats: (vm: VmInfo) => void;
-  onDetails: (vm: VmInfo) => void;
-  onConsole: (vm: VmInfo) => void;
-  onEditXml: (vm: VmInfo) => void;
-  onExportXml: (vm: VmInfo) => void;
+  onAction: (vm: VmRow, action: string) => void;
+  onStats: (vm: VmRow) => void;
+  onDetails: (vm: VmRow) => void;
+  onConsole: (vm: VmRow) => void;
+  onEditXml: (vm: VmRow) => void;
+  onExportXml: (vm: VmRow) => void;
   onImportXml: () => void;
   onCreateVm: () => void;
   busyKey: string | null;
 }) {
-  const reachable = host?.reachable;
-  const [sortKey, setSortKey] = useState<SortKey>("name");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const all = !!allHosts;
+  const reachable = all || !!host?.reachable;
+  const [sort, setSort] = useStored<{ key: SortKey; dir: "asc" | "desc" }>("webvirt.vms.sort", {
+    key: "name",
+    dir: "asc",
+  });
+  const [picked, setPicked] = useStored<string[]>("webvirt.vms.hosts", []);
+  const [query, setQuery] = useState("");
+  // Only the all-hosts view can sort by host.
+  const sortKey: SortKey = !all && sort.key === "host" ? "name" : sort.key;
+  const sortDir = sort.dir;
+  // Forget hosts that no longer exist; nothing picked = show every host.
+  const filter = picked.filter((n) => allHosts?.some((h) => h.host === n));
 
   function toggleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortKey(key);
-      setSortDir("asc");
-    }
+    setSort({ key, dir: sortKey === key && sortDir === "asc" ? "desc" : "asc" });
   }
 
-  const sorted = useMemo(() => {
+  function toggleHost(name: string) {
+    const next = filter.includes(name) ? filter.filter((n) => n !== name) : [...filter, name];
+    setPicked(next.length === allHosts?.length ? [] : next);
+  }
+
+  const shown = useMemo(() => {
     const dir = sortDir === "asc" ? 1 : -1;
-    const arr = [...vms];
-    arr.sort((a, b) => {
-      if (sortKey === "name") return a.name.localeCompare(b.name) * dir;
-      const so = (STATE_ORDER[a.state] ?? 99) - (STATE_ORDER[b.state] ?? 99);
-      return so * dir || a.name.localeCompare(b.name);
-    });
-    return arr;
-  }, [vms, sortKey, sortDir]);
+    const q = all ? query.trim().toLowerCase() : "";
+    return vms
+      .filter((v) => !all || !filter.length || filter.includes(v.host))
+      .filter((v) => !q || v.name.toLowerCase().includes(q))
+      .sort((a, b) => compare(a, b, sortKey) * dir || a.name.localeCompare(b.name) || a.host.localeCompare(b.host));
+  }, [vms, all, query, filter.join("\n"), sortKey, sortDir]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const unreachable = allHosts?.filter((h) => !h.reachable).map((h) => h.host) ?? [];
 
   const SortIcon = ({ active }: { active: boolean }) =>
     active ? (
@@ -102,9 +149,33 @@ export function VmTable({
       <ChevronUp className="h-3 w-3 opacity-25" />
     );
 
+  const th = (key: SortKey, label: string, className: string, right = false) => (
+    <th className={cn("font-medium py-2 align-middle", right ? "text-right" : "text-left", className)}>
+      <button
+        onClick={() => toggleSort(key)}
+        className={cn(
+          "flex items-center gap-1 uppercase hover:text-foreground transition-colors",
+          right && "ml-auto",
+        )}
+      >
+        {label} <SortIcon active={sortKey === key} />
+      </button>
+    </th>
+  );
+
   return (
     <Card className="h-fit">
       <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
+        {all ? (
+          <div>
+            <CardTitle className="text-sm">All VMs</CardTitle>
+            <p className="text-xs text-muted-foreground mt-1">
+              {shown.length === vms.length ? `${vms.length} VMs` : `${shown.length} of ${vms.length} VMs`} ·{" "}
+              {allHosts!.length - unreachable.length} of {allHosts!.length} hosts reachable
+              {unreachable.length > 0 && ` (not listed: ${unreachable.join(", ")})`}
+            </p>
+          </div>
+        ) : (
         <div>
           <CardTitle className="text-sm flex items-center gap-2">
             <span>{host?.host ?? "—"}</span>
@@ -123,8 +194,9 @@ export function VmTable({
             {reachable ? host?.hostname : host?.error || "Could not connect to libvirt on this host"}
           </p>
         </div>
+        )}
         <div className="flex items-center gap-2">
-          {reachable && (
+          {!all && reachable && (
             <>
               <Button size="sm" onClick={onCreateVm} className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white" title="Create a new VM step by step">
                 <Plus className="h-3.5 w-3.5 mr-1" /> New VM
@@ -138,11 +210,47 @@ export function VmTable({
         </div>
       </CardHeader>
       <CardContent className="p-0">
-        {!reachable || sorted.length === 0 ? (
+        {all && (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-3 border-b border-border">
+            <div className="relative">
+              <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name"
+                className="h-8 w-48 pl-7 text-sm"
+              />
+            </div>
+            <span className="text-[13px] text-muted-foreground ml-1">Hosts:</span>
+            <Button size="xs" variant={filter.length ? "outline" : "default"} onClick={() => setPicked([])}>
+              All
+            </Button>
+            {allHosts!.map((h) => (
+              <Button
+                key={h.host}
+                size="xs"
+                variant={filter.includes(h.host) ? "default" : "outline"}
+                aria-pressed={filter.includes(h.host)}
+                onClick={() => toggleHost(h.host)}
+              >
+                <span className={cn("h-1.5 w-1.5 rounded-full", h.reachable ? "bg-emerald-500" : "bg-zinc-400")} />
+                {h.host}
+                <span className="opacity-60 tabular-nums">{vms.filter((v) => v.host === h.host).length}</span>
+              </Button>
+            ))}
+          </div>
+        )}
+        {!reachable || shown.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-muted-foreground">
-            {reachable
-              ? "No domains defined on this host."
-              : "Connect libvirt (qemu+ssh) to list domains."}
+            {all
+              ? loading && !vms.length
+                ? "Loading…"
+                : vms.length
+                  ? "No VM matches the filter."
+                  : "No VMs on the reachable hosts."
+              : reachable
+                ? "No domains defined on this host."
+                : "Connect libvirt (qemu+ssh) to list domains."}
           </div>
         ) : (
           // A real <table> guarantees consistent column widths across ALL rows
@@ -153,33 +261,20 @@ export function VmTable({
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="border-b border-border text-[13px] font-medium text-muted-foreground uppercase tracking-wide">
-                  <th className="text-left font-medium px-4 py-2 align-middle">
-                    <button
-                      onClick={() => toggleSort("name")}
-                      className="flex items-center gap-1 hover:text-foreground transition-colors"
-                    >
-                      Name <SortIcon active={sortKey === "name"} />
-                    </button>
-                  </th>
-                  <th className="text-left font-medium px-2 py-2 align-middle">
-                    <button
-                      onClick={() => toggleSort("state")}
-                      className="flex items-center gap-1 hover:text-foreground transition-colors"
-                    >
-                      State <SortIcon active={sortKey === "state"} />
-                    </button>
-                  </th>
-                  <th className="text-right font-medium px-2 py-2 align-middle">vCPU</th>
-                  <th className="text-right font-medium px-2 py-2 align-middle">Memory</th>
+                  {th("name", "Name", "px-4")}
+                  {all && th("host", "Host", "px-2")}
+                  {th("state", "State", "px-2")}
+                  {th("vcpu", "vCPU", "px-2", true)}
+                  {th("memory", "Memory", "px-2", true)}
                   <th className="text-right font-medium px-4 py-2 align-middle">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {sorted.map((vm) => {
+                {shown.map((vm) => {
                   const isRunning = vm.state === "running";
-                  const isBusy = busyKey === `${vm.name}:*`;
+                  const isBusy = busyKey === `${vm.host}:${vm.name}`;
                   return (
-                    <tr key={vm.uuid || vm.name} className="border-b border-border last:border-0">
+                    <tr key={`${vm.host}:${vm.uuid || vm.name}`} className="border-b border-border last:border-0">
                       <td className="px-4 py-2.5 align-middle">
                         <button
                           type="button"
@@ -190,6 +285,7 @@ export function VmTable({
                           {vm.name}
                         </button>
                       </td>
+                      {all && <td className="px-2 py-2.5 align-middle text-muted-foreground">{vm.host}</td>}
                       <td className="px-2 py-2.5 align-middle">
                         <Badge
                           variant="outline"

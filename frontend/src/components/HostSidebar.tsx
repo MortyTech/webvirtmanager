@@ -1,4 +1,4 @@
-import { ChevronRight, Pencil, Plus, Server, Trash2 } from "lucide-react";
+import { ChevronRight, LayoutList, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +9,8 @@ export function HostSidebar({
   hosts,
   selected,
   onSelect,
+  allView,
+  onAllView,
   canManage,
   onAdd,
   onEdit,
@@ -17,6 +19,8 @@ export function HostSidebar({
   hosts: HostStatus[];
   selected: string;
   onSelect: (host: string) => void;
+  allView: boolean;
+  onAllView: () => void;
   canManage: boolean;
   onAdd: () => void;
   onEdit: (host: string) => void;
@@ -35,8 +39,21 @@ export function HostSidebar({
       </CardHeader>
       <CardContent className="p-2 pt-0">
         <div className="space-y-1">
+          <button
+            onClick={onAllView}
+            aria-pressed={allView}
+            className={cn(
+              "w-full flex items-center gap-2 text-left rounded-lg px-3 py-2 transition-colors border text-sm font-medium",
+              allView ? "bg-accent border-border" : "border-transparent hover:bg-accent/50"
+            )}
+          >
+            <LayoutList className="h-4 w-4" /> All VMs
+            <span className="ml-auto text-[13px] font-normal text-muted-foreground tabular-nums">
+              {hosts.reduce((n, h) => n + (h.total_vms ?? 0), 0)}
+            </span>
+          </button>
           {hosts.map((h) => {
-            const active = h.host === selected;
+            const active = !allView && h.host === selected;
             return (
               <div key={h.host}>
               <button

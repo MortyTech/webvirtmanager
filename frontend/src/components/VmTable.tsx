@@ -42,6 +42,11 @@ const STATE_ORDER: Record<string, number> = {
   crashed: 6,
 };
 
+// Selected / primary buttons are tinted outlines, not solid fills: a solid fill
+// next to outlined buttons looks bigger although the size is the same.
+const TINTED =
+  "border-emerald-600/60 bg-emerald-600/10 text-emerald-700 hover:bg-emerald-600/20 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-400";
+
 type SortKey = "name" | "host" | "state" | "vcpu" | "memory";
 
 function compare(a: VmRow, b: VmRow, key: SortKey): number {
@@ -198,10 +203,10 @@ export function VmTable({
         <div className="flex items-center gap-2">
           {!all && reachable && (
             <>
-              <Button size="sm" onClick={onCreateVm} className="h-7 bg-emerald-600 hover:bg-emerald-700 text-white" title="Create a new VM step by step">
+              <Button size="sm" variant="outline" onClick={onCreateVm} className={cn("h-7 w-32", TINTED)} title="Create a new VM step by step">
                 <Plus className="h-3.5 w-3.5 mr-1" /> New VM
               </Button>
-              <Button size="sm" variant="outline" onClick={onImportXml} className="h-7" title="Define a new VM from XML (virsh define)">
+              <Button size="sm" variant="outline" onClick={onImportXml} className="h-7 w-32" title="Define a new VM from XML (virsh define)">
                 <FileUp className="h-3.5 w-3.5 mr-1" /> Import XML
               </Button>
             </>
@@ -218,18 +223,19 @@ export function VmTable({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search by name"
-                className="h-8 w-48 pl-7 text-sm"
+                className="h-7 w-48 pl-7 text-xs"
               />
             </div>
             <span className="text-[13px] text-muted-foreground ml-1">Hosts:</span>
-            <Button size="xs" variant={filter.length ? "outline" : "default"} onClick={() => setPicked([])}>
+            <Button size="xs" variant="outline" className={cn(!filter.length && TINTED)} onClick={() => setPicked([])}>
               All
             </Button>
             {allHosts!.map((h) => (
               <Button
                 key={h.host}
                 size="xs"
-                variant={filter.includes(h.host) ? "default" : "outline"}
+                variant="outline"
+                className={cn(filter.includes(h.host) && TINTED)}
                 aria-pressed={filter.includes(h.host)}
                 onClick={() => toggleHost(h.host)}
               >

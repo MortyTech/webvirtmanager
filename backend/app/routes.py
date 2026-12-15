@@ -156,6 +156,24 @@ async def vm_stats(host: str, vm: str):
     return stats
 
 
+@router.get("/hosts/{host}/vms/{vm}/details")
+async def vm_details(host: str, vm: str):
+    """Grouped VM details (overview, firmware/boot, CPU, memory, disks, NICs,
+    other devices) — like virt-manager's Details view."""
+    try:
+        return await asyncio.get_event_loop().run_in_executor(None, lv.vm_details, host, vm)
+    except lv.HostNotFound:
+        raise HTTPException(404, detail=f"unknown host: {host}")
+    except lv.VmNotFound:
+        raise HTTPException(404, detail=f"unknown vm: {vm}")
+    except lv.HostUnreachable as e:
+        raise HTTPException(502, detail=str(e))
+    except lv.LibvirtUnavailable as e:
+        raise HTTPException(503, detail=str(e))
+    except Exception as e:
+        raise HTTPException(400, detail=str(e))
+
+
 @router.get("/hosts/{host}/vms/{vm}/xml")
 async def vm_get_xml(host: str, vm: str, live: bool = False):
     """Return the domain XML.

@@ -48,6 +48,7 @@ export function VmTable({
   loading,
   onAction,
   onStats,
+  onDetails,
   onConsole,
   onEditXml,
   onExportXml,
@@ -59,6 +60,7 @@ export function VmTable({
   loading: boolean;
   onAction: (vm: VmInfo, action: string) => void;
   onStats: (vm: VmInfo) => void;
+  onDetails: (vm: VmInfo) => void;
   onConsole: (vm: VmInfo) => void;
   onEditXml: (vm: VmInfo) => void;
   onExportXml: (vm: VmInfo) => void;
@@ -172,7 +174,14 @@ export function VmTable({
                   return (
                     <tr key={vm.uuid || vm.name} className="border-b border-border last:border-0">
                       <td className="px-4 py-2.5 align-middle">
-                        <div className="font-medium truncate max-w-[260px]">{vm.name}</div>
+                        <button
+                          type="button"
+                          onClick={() => onDetails(vm)}
+                          title="Show details"
+                          className="font-medium truncate max-w-[260px] text-left hover:text-emerald-600 hover:underline underline-offset-2"
+                        >
+                          {vm.name}
+                        </button>
                       </td>
                       <td className="px-2 py-2.5 align-middle">
                         <Badge

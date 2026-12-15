@@ -2,6 +2,7 @@ import type {
   ActionResult,
   HostStatus,
   MeResponse,
+  VmDetails,
   VmInfo,
   VmStats,
   VncSession,
@@ -55,6 +56,8 @@ export const api = {
       `/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/vnc`,
       { method: "POST" }
     ),
+  details: (host: string, vm: string) =>
+    req<VmDetails>(`/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/details`),
   getXml: (host: string, vm: string) =>
     req<{ host: string; vm: string; xml: string }>(
       `/api/hosts/${encodeURIComponent(host)}/vms/${encodeURIComponent(vm)}/xml`

@@ -449,6 +449,73 @@ def vm_stats(host: str, vm: str) -> Dict[str, Any]:
     }
 
 
+# ---- VM details (virt-manager "Details" view) ------------------------------
+
+def vm_details(host: str, vm: str) -> Dict[str, Any]:
+    """Grouped VM details from the domain XML plus a few runtime facts
+    (state, autostart, disk sizes, NIC IP addresses). No passwords."""
+    from .domain_details import parse_domain
+
+    dom, lock = _lookup_vm(host, vm)
+    with lock:
+        state, _ = dom.state()
+        running = int(state) == 1
+        persistent = bool(_call(dom, "isPersistent", default=0) or 0)
+        # Running: the live XML (real ports, vnet names). Stopped: the config.
+        flags = 0
+        if not running and persistent and HAS_LIBVIRT:
+            flags = getattr(libvirt, "VIR_DOMAIN_XML_INACTIVE", 0)
+        details = parse_domain(dom.XMLDesc(flags))
+        info = _call(dom, "info", default=[0, 0, 0, 0, 0])
+
+        details["overview"].update({
+            "state": _STATE_MAP.get(int(state), "unknown"),
+            "id": dom.ID() if running else None,
+            "persistent": persistent,
+            "autostart": bool(_call(dom, "autostart", default=0) or 0),
+        })
+        if running and info:
+            details["memory"]["used_kib"] = int(info[2])
+
+        for d in details["disks"]:
+            if not d["target"]:
+                continue
+            try:
+                cap, alloc, phys = dom.blockInfo(d["target"], 0)
+                d.update({"capacity_bytes": int(cap), "allocation_bytes": int(alloc),
+                          "physical_bytes": int(phys)})
+            except Exception:
+                pass  # e.g. empty CD-ROM, or a stopped VM on network storage
+
+        if running and details["nics"] and HAS_LIBVIRT:
+            by_mac: Dict[str, List[str]] = {}
+            # DHCP leases from libvirt networks, then the guest agent, then ARP.
+            for src_name in ("VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_LEASE",
+                             "VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_AGENT",
+                             "VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_ARP"):
+                src = getattr(libvirt, src_name, None)
+                if src is None:
+                    continue
+                try:
+                    ifaces = dom.interfaceAddresses(src, 0) or {}
+                except Exception:
+                    continue
+                for _name, val in ifaces.items():
+                    mac = (val.get("hwaddr") or "").lower()
+                    for a in val.get("addrs") or []:
+                        addr = f"{a.get('addr')}/{a.get('prefix')}"
+                        if mac and addr not in by_mac.setdefault(mac, []):
+                            by_mac[mac].append(addr)
+                if by_mac:
+                    details["ip_source"] = src_name.rsplit("_", 1)[-1].lower()
+                    break
+            for n in details["nics"]:
+                n["ips"] = by_mac.get(n["mac"].lower(), [])
+
+    details["host"] = host
+    return details
+
+
 # ---- VNC info --------------------------------------------------------------
 
 def vm_vnc_info(host: str, vm: str) -> Dict[str, Any]:

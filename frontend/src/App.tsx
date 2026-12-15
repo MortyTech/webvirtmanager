@@ -3,6 +3,7 @@ import { MonitorPlay, RefreshCw, ShieldCheck, Server } from "lucide-react";
 import { HostSidebar } from "@/components/HostSidebar";
 import { VmTable } from "@/components/VmTable";
 import { VmStatsSheet } from "@/components/VmStatsSheet";
+import { VmDetailsDialog } from "@/components/VmDetailsDialog";
 import { VncConsole } from "@/components/VncConsole";
 import { XmlEditor } from "@/components/XmlEditor";
 import { DefineVmDialog } from "@/components/DefineVmDialog";
@@ -32,6 +33,8 @@ export default function App() {
 
   const [statsVm, setStatsVm] = useState<VmInfo | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [detailsVm, setDetailsVm] = useState<VmInfo | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [vncVm, setVncVm] = useState<VmInfo | null>(null);
   const [vncOpen, setVncOpen] = useState(false);
   const [xmlVm, setXmlVm] = useState<VmInfo | null>(null);
@@ -205,6 +208,10 @@ export default function App() {
               setStatsVm(vm);
               setStatsOpen(true);
             }}
+            onDetails={(vm) => {
+              setDetailsVm(vm);
+              setDetailsOpen(true);
+            }}
             onConsole={(vm) => {
               setVncVm(vm);
               setVncOpen(true);
@@ -230,6 +237,7 @@ export default function App() {
       </footer>
 
       <VmStatsSheet host={selectedHost} vm={statsVm} open={statsOpen} onOpenChange={setStatsOpen} />
+      <VmDetailsDialog host={selectedHost} vm={detailsVm} open={detailsOpen} onOpenChange={setDetailsOpen} />
       <VncConsole host={selectedHost} vm={vncVm} open={vncOpen} onOpenChange={setVncOpen} />
       <XmlEditor host={selectedHost} vm={xmlVm} open={xmlOpen} onOpenChange={setXmlOpen} />
       <DefineVmDialog host={selectedHost} open={defineOpen} onOpenChange={setDefineOpen} onDefined={refreshVmList} />

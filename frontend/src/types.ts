@@ -85,3 +85,89 @@ export interface ActionResult {
   ok: boolean;
   state: VmState;
 }
+
+// ---- VM details (GET /api/hosts/{host}/vms/{vm}/details) -------------------
+export interface VmDisk {
+  target: string;
+  bus: string;
+  device: string; // disk | cdrom | floppy | lun
+  type: string; // file | block | network | volume | dir
+  source: string;
+  format: string;
+  cache: string;
+  io: string;
+  discard: string;
+  readonly: boolean;
+  shareable: boolean;
+  serial: string;
+  boot_order: number | null;
+  address: string;
+  capacity_bytes?: number;
+  allocation_bytes?: number;
+  physical_bytes?: number;
+}
+
+export interface VmNic {
+  mac: string;
+  type: string;
+  source: string;
+  model: string;
+  target: string;
+  link: string;
+  mtu: number | null;
+  vlan: string[];
+  virtualport: string;
+  boot_order: number | null;
+  address: string;
+  ips: string[];
+}
+
+export interface VmDetails {
+  host: string;
+  ip_source?: string;
+  overview: {
+    name: string;
+    uuid: string;
+    title: string;
+    description: string;
+    hypervisor: string;
+    arch: string;
+    os_type: string;
+    machine: string;
+    chipset: string;
+    emulator: string;
+    state: VmState;
+    id: number | null;
+    persistent: boolean;
+    autostart: boolean;
+  };
+  firmware: { type: string; loader: string; nvram: string; secure_boot: string };
+  boot: {
+    order: string[];
+    source: string;
+    menu: string;
+    kernel: string;
+    on_poweroff: string;
+    on_reboot: string;
+    on_crash: string;
+  };
+  cpu: {
+    vcpus: number;
+    current: number | null;
+    placement: string;
+    mode: string;
+    model: string;
+    sockets: number | null;
+    dies: number | null;
+    cores: number | null;
+    threads: number | null;
+    pinned: boolean;
+    numa_cells: number;
+  };
+  memory: { max_kib: number; current_kib: number; used_kib?: number; hugepages: boolean; shared: boolean };
+  features: string[];
+  clock: string;
+  disks: VmDisk[];
+  nics: VmNic[];
+  devices: Record<string, Record<string, string | number>[]>;
+}

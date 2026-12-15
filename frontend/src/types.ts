@@ -179,6 +179,7 @@ export interface HostResources {
   host_memory_mib: number;
   host_cpus: number;
   uefi_available: boolean;
+  cpu: { modes: string[]; models: string[]; host_model: string };
   pools: { name: string; type: string; active: boolean; path: string; capacity_bytes: number; available_bytes: number }[];
   networks: { name: string; active: boolean; bridge: string }[];
   transport: string;
@@ -195,6 +196,11 @@ export interface NewVmSpec {
   vcpus: number;
   memory_mib: number;
   firmware: "bios" | "uefi";
+  cpu: {
+    mode: "host-passthrough" | "host-model" | "custom";
+    model?: string;
+    topology?: { sockets: number; cores: number; threads: number } | null;
+  };
   install: { type: "iso" | "import" | "pxe" | "none"; iso_pool?: string; iso_volume?: string };
   disk: {
     mode: "new" | "existing" | "none";

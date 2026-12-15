@@ -166,6 +166,7 @@ function defaultSpec(): NewVmSpec {
     vcpus: 2,
     memory_mib: 4096,
     firmware: "bios",
+    cpu: { mode: "host-passthrough", model: "", topology: null },
     install: { type: "iso", iso_pool: "", iso_volume: "" },
     disk: { mode: "new", pool: "", size_gib: 20, format: "qcow2", bus: "virtio", volume: "" },
     network: { type: "network", source: "", model: "virtio" },
@@ -204,7 +205,17 @@ export function CreateVmWizard({
       .resources(host)
       .then((r) => {
         setRes(r);
-        setSpec(defaultSpec()); // nothing is pre-selected: the user picks from the host's pools/networks
+        // Nothing is pre-selected from the host's pools/networks; options the
+        // host can't offer (no pools / no networks) are not left selected.
+        const s = defaultSpec();
+        const hasPools = r.pools.some((p) => p.active);
+        if (!hasPools) {
+          s.install.type = "none";
+          s.disk.mode = "none";
+        }
+        if (!r.networks.length) s.network.type = "none";
+        if (!r.cpu.modes.includes("host-passthrough")) s.cpu.mode = (r.cpu.modes[0] || "host-passthrough") as NewVmSpec["cpu"]["mode"];
+        setSpec(s);
       })
       .catch((e) => setResErr(e instanceof Error ? e.message : String(e)));
   }, [open, host]);
@@ -213,6 +224,12 @@ export function CreateVmWizard({
   const setInstall = (p: Partial<NewVmSpec["install"]>) => setSpec((s) => ({ ...s, install: { ...s.install, ...p } }));
   const setDisk = (p: Partial<NewVmSpec["disk"]>) => setSpec((s) => ({ ...s, disk: { ...s.disk, ...p } }));
   const setNet = (p: Partial<NewVmSpec["network"]>) => setSpec((s) => ({ ...s, network: { ...s.network, ...p } }));
+  const setCpu = (p: Partial<NewVmSpec["cpu"]>) => setSpec((s) => ({ ...s, cpu: { ...s.cpu, ...p } }));
+  const setTopo = (p: Partial<NonNullable<NewVmSpec["cpu"]["topology"]>>) =>
+    setSpec((s) => {
+      const t = { ...(s.cpu.topology || { sockets: 1, cores: s.vcpus, threads: 1 }), ...p };
+      return { ...s, cpu: { ...s.cpu, topology: t }, vcpus: t.sockets * t.cores * t.threads };
+    });
 
   // Simple per-step checks (the server checks everything again).
   function stepProblem(i: number): string {
@@ -222,7 +239,10 @@ export function CreateVmWizard({
         return "Choose the installation ISO from a storage pool.";
     }
     if (i === 1 && res) {
+      const t = spec.cpu.topology;
+      if (t && Math.min(t.sockets, t.cores, t.threads) < 1) return "Sockets, cores and threads must each be at least 1.";
       if (spec.vcpus < 1 || spec.vcpus > res.host_cpus) return `vCPUs must be 1–${res.host_cpus}.`;
+      if (spec.cpu.mode === "custom" && !spec.cpu.model) return "Choose a CPU model.";
       if (spec.memory_mib < 128 || spec.memory_mib > res.host_memory_mib) return "Memory is out of range.";
     }
     if (i === 2) {
@@ -306,14 +326,16 @@ export function CreateVmWizard({
             <Choice
               checked={spec.install.type === "iso"}
               onSelect={() => setInstall({ type: "iso" })}
+              disabled={!res.pools.some((p) => p.active)}
               title="Local install media (ISO)"
-              desc="Boot an installer ISO from the host."
+              desc={res.pools.some((p) => p.active) ? "Boot an installer ISO from a storage pool." : "No active storage pools on this host."}
             />
             <Choice
               checked={spec.install.type === "import"}
               onSelect={() => setInstall({ type: "import" })}
+              disabled={!res.pools.some((p) => p.active)}
               title="Import existing disk image"
-              desc="The disk already has an installed system."
+              desc={res.pools.some((p) => p.active) ? "The disk already has an installed system." : "No active storage pools on this host."}
             />
             <Choice
               checked={spec.install.type === "pxe"}
@@ -345,12 +367,16 @@ export function CreateVmWizard({
     body = (
       <div className="space-y-5">
         <div className="grid grid-cols-2 gap-4">
-          <Field label="vCPUs" hint={`Host has ${res.host_cpus} CPUs.`}>
+          <Field
+            label="vCPUs"
+            hint={spec.cpu.topology ? "Set by the topology below." : `Host has ${res.host_cpus} CPUs.`}
+          >
             <Input
               type="number"
               min={1}
               max={res.host_cpus}
               value={spec.vcpus}
+              disabled={!!spec.cpu.topology}
               onChange={(e) => set({ vcpus: Number(e.target.value) })}
             />
           </Field>
@@ -364,6 +390,76 @@ export function CreateVmWizard({
             />
           </Field>
         </div>
+
+        <div className="rounded-lg border p-4 space-y-3">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={!!spec.cpu.topology}
+              onChange={(e) =>
+                e.target.checked
+                  ? setTopo({ sockets: 1, cores: spec.vcpus || 1, threads: 1 })
+                  : setCpu({ topology: null })
+              }
+            />
+            Manually set CPU topology
+          </label>
+          {spec.cpu.topology && (
+            <div className="grid grid-cols-3 gap-4">
+              {(["sockets", "cores", "threads"] as const).map((k) => (
+                <Field key={k} label={k.charAt(0).toUpperCase() + k.slice(1)}>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={spec.cpu.topology![k]}
+                    onChange={(e) => setTopo({ [k]: Math.max(0, Number(e.target.value)) })}
+                  />
+                </Field>
+              ))}
+            </div>
+          )}
+          {spec.cpu.topology && (
+            <p className="text-[12px] text-muted-foreground">
+              {spec.cpu.topology.sockets} × {spec.cpu.topology.cores} × {spec.cpu.topology.threads} ={" "}
+              <span className="font-medium text-foreground">{spec.vcpus} vCPUs</span>
+            </p>
+          )}
+        </div>
+
+        <Field
+          label="CPU model"
+          hint="Only the modes and models this host supports (virsh domcapabilities)."
+        >
+          <NativeSelect
+            value={spec.cpu.mode === "custom" ? `custom:${spec.cpu.model || ""}` : spec.cpu.mode}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v.startsWith("custom:")) setCpu({ mode: "custom", model: v.slice(7) });
+              else setCpu({ mode: v as NewVmSpec["cpu"]["mode"], model: "" });
+            }}
+            className="max-w-md"
+          >
+            {res.cpu.modes.includes("host-passthrough") && (
+              <option value="host-passthrough">host-passthrough (copy the host CPU)</option>
+            )}
+            {res.cpu.modes.includes("host-model") && (
+              <option value="host-model">
+                host-model{res.cpu.host_model ? ` (${res.cpu.host_model})` : ""}
+              </option>
+            )}
+            {res.cpu.modes.includes("custom") && res.cpu.models.length > 0 && (
+              <optgroup label="Named models">
+                {spec.cpu.mode === "custom" && !spec.cpu.model && <option value="custom:">Choose…</option>}
+                {res.cpu.models.map((m) => (
+                  <option key={m} value={`custom:${m}`}>
+                    {m}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </NativeSelect>
+        </Field>
+
         <div className="space-y-2">
           <span className="text-sm font-medium">Firmware</span>
           <div className="grid sm:grid-cols-2 gap-2">
@@ -382,9 +478,7 @@ export function CreateVmWizard({
             />
           </div>
         </div>
-        <p className="text-[12px] text-muted-foreground">
-          Machine type Q35, CPU mode host-passthrough (same as virt-manager's defaults).
-        </p>
+        <p className="text-[12px] text-muted-foreground">Machine type: Q35.</p>
       </div>
     );
   else if (step === 2)
@@ -548,6 +642,13 @@ export function CreateVmWizard({
             ["Host", host],
             ["Install", installText],
             ["CPU / memory", `${spec.vcpus} vCPU, ${memGiB} GiB`],
+            [
+              "CPU model",
+              (spec.cpu.mode === "custom" ? spec.cpu.model : spec.cpu.mode) +
+                (spec.cpu.topology
+                  ? ` · ${spec.cpu.topology.sockets} socket(s) × ${spec.cpu.topology.cores} core(s) × ${spec.cpu.topology.threads} thread(s)`
+                  : ""),
+            ],
             ["Firmware", spec.firmware === "uefi" ? "UEFI" : "BIOS"],
             ["Disk", spec.disk.mode === "none" ? "None" : `${diskText} · ${spec.disk.bus}`],
             ["Network", spec.network.type === "none" ? "None" : `${spec.network.type} ${spec.network.source} · ${spec.network.model}`],

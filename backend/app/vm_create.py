@@ -27,15 +27,32 @@ class SpecError(ValueError):
 
 # ---- host resources -------------------------------------------------------
 
-def _uefi_available(conn, arch: str) -> bool:
+def _domain_caps(conn, arch: str) -> Optional[ET.Element]:
     try:
-        caps = ET.fromstring(conn.getDomainCapabilities(None, arch, "q35", "kvm", 0))
+        return ET.fromstring(conn.getDomainCapabilities(None, arch, "q35", "kvm", 0))
     except Exception:
+        return None
+
+
+def _uefi_available(caps: Optional[ET.Element]) -> bool:
+    if caps is None:
         return False
     if any(v.text == "efi" for v in caps.findall("os/enum[@name='firmware']/value")):
         return True
     return any("OVMF" in (v.text or "") or "edk2" in (v.text or "")
                for v in caps.findall("os/loader/value"))
+
+
+def _cpu_options(caps: Optional[ET.Element]) -> Dict[str, Any]:
+    """CPU modes and the named models this host can run (virsh domcapabilities)."""
+    if caps is None:
+        return {"modes": ["host-passthrough"], "models": [], "host_model": ""}
+    modes = [m.get("name") for m in caps.findall("cpu/mode") if m.get("supported") == "yes"
+             and m.get("name") in ("host-passthrough", "host-model", "custom")]
+    models = sorted({(m.text or "").strip() for m in caps.findall("cpu/mode[@name='custom']/model")
+                     if m.get("usable") == "yes" and (m.text or "").strip()}, key=str.lower)
+    host_model = (caps.findtext("cpu/mode[@name='host-model']/model") or "").strip()
+    return {"modes": modes or ["host-passthrough"], "models": models, "host_model": host_model}
 
 
 def host_resources(host: str) -> Dict[str, Any]:
@@ -75,7 +92,9 @@ def host_resources(host: str) -> Dict[str, Any]:
                     continue
         except Exception:
             pass
-        uefi = _uefi_available(conn, arch)
+        caps = _domain_caps(conn, arch)
+        uefi = _uefi_available(caps)
+        cpu_opts = _cpu_options(caps)
     transport = lv._host_cfg(host).transport
     return {
         "host": host,
@@ -83,6 +102,7 @@ def host_resources(host: str) -> Dict[str, Any]:
         "host_memory_mib": int(info[1]),
         "host_cpus": int(info[2]),
         "uefi_available": uefi,
+        "cpu": cpu_opts,
         "pools": sorted(pools, key=lambda p: p["name"]),
         "networks": sorted(networks, key=lambda n: n["name"]),
         "transport": transport,
@@ -223,6 +243,30 @@ def validate_spec(spec: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
     if s["install"] == "pxe" and s["net_type"] == "none":
         errors.append("Network boot (PXE) needs a network.")
 
+    # ---- CPU model + topology ----
+    cpu = spec.get("cpu") or {}
+    s["cpu_mode"] = _get(cpu, "mode", "host-passthrough")
+    s["cpu_model"] = _get(cpu, "model", "")
+    if s["cpu_mode"] not in res["cpu"]["modes"]:
+        errors.append(f"CPU mode '{s['cpu_mode']}' is not supported on this host.")
+    elif s["cpu_mode"] == "custom" and s["cpu_model"] not in res["cpu"]["models"]:
+        errors.append("Choose one of the CPU models this host supports.")
+    s["topology"] = None
+    topo = cpu.get("topology")
+    if topo:
+        try:
+            t = {k: int(topo.get(k, 0)) for k in ("sockets", "cores", "threads")}
+            if min(t.values()) < 1:
+                errors.append("Sockets, cores and threads must each be at least 1.")
+            elif "vcpus" in s and t["sockets"] * t["cores"] * t["threads"] != s["vcpus"]:
+                errors.append(
+                    f"Topology {t['sockets']}×{t['cores']}×{t['threads']} = "
+                    f"{t['sockets'] * t['cores'] * t['threads']} does not match {s['vcpus']} vCPUs."
+                )
+            s["topology"] = t
+        except (TypeError, ValueError, AttributeError):
+            errors.append("Sockets, cores and threads must be numbers.")
+
     s["start"] = bool(spec.get("start", True))
     if errors:
         raise SpecError("\n".join(errors))
@@ -262,7 +306,17 @@ def build_domain_xml(s: Dict[str, Any], res: Dict[str, Any]) -> str:
     feats = _sub(dom, "features")
     _sub(feats, "acpi")
     _sub(feats, "apic")
-    _sub(dom, "cpu", mode="host-passthrough", check="none", migratable="on")
+    if s["cpu_mode"] == "host-passthrough":
+        cpu = _sub(dom, "cpu", mode="host-passthrough", check="none", migratable="on")
+    elif s["cpu_mode"] == "host-model":
+        cpu = _sub(dom, "cpu", mode="host-model", check="partial")
+    else:
+        cpu = _sub(dom, "cpu", mode="custom", match="exact", check="partial")
+        _sub(cpu, "model", s["cpu_model"], fallback="allow")
+    if s["topology"]:
+        t = s["topology"]
+        _sub(cpu, "topology", sockets=str(t["sockets"]), dies="1",
+             cores=str(t["cores"]), threads=str(t["threads"]))
     clock = _sub(dom, "clock", offset="utc")
     _sub(clock, "timer", name="rtc", tickpolicy="catchup")
     _sub(clock, "timer", name="pit", tickpolicy="delay")

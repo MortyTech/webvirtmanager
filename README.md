@@ -339,5 +339,5 @@ block aborts startup — the error names the offending `[section]`(s).
 │   │   ├── hooks/usePolling.ts
 │   │   └── components/ui/      # minimal shadcn-style primitives
 │   └── ...
-└── src/                       # Next.js sandbox preview of the same UI (mock data)
+├── darkmode.jpeg / lightmode.jpeg   # screenshots
 ```

@@ -106,7 +106,7 @@ export function XmlEditor({
             Edit XML — {vm?.name}
             <span className="text-zinc-500 font-normal">· {host}</span>
             {dirty && (
-              <span className="text-amber-400 text-[11px] font-normal">· unsaved</span>
+              <span className="text-amber-400 text-[12px] font-normal">· unsaved</span>
             )}
           </DialogTitle>
           <DialogDescription className="sr-only">
@@ -124,7 +124,7 @@ export function XmlEditor({
             <X className="h-3.5 w-3.5" /> Close
           </Button>
           {saving && <Spinner className="text-muted-foreground" />}
-          <span className="ml-auto text-[11px] text-zinc-500">
+          <span className="ml-auto text-[12px] text-zinc-500">
             virDomainDefineXML · changes apply to the persistent config (live on next boot)
           </span>
         </div>

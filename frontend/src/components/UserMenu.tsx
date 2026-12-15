@@ -14,7 +14,7 @@ export function UserMenu({ me, onLogout }: { me: MeResponse; onLogout: () => voi
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button className="h-8 w-8 rounded-full bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center hover:bg-emerald-700 transition-colors">
+        <button className="h-8 w-8 rounded-full bg-emerald-600 text-white text-[12px] font-semibold flex items-center justify-center hover:bg-emerald-700 transition-colors">
           {initials}
         </button>
       </DropdownMenuTrigger>
@@ -25,7 +25,7 @@ export function UserMenu({ me, onLogout }: { me: MeResponse; onLogout: () => voi
             {me.username || "anonymous"}
           </div>
           {me.auth_mode !== "local" && (
-            <div className="text-[11px] text-muted-foreground font-normal mt-0.5">
+            <div className="text-[12px] text-muted-foreground font-normal mt-0.5">
               groups: {(me.groups || []).join(", ") || "—"}
             </div>
           )}

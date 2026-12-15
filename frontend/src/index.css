@@ -74,6 +74,9 @@
   }
   html {
     color-scheme: light;
+    /* Slightly larger UI: every rem-based size (text, spacing, buttons) scales
+       with this. Browser default is 16px. */
+    font-size: 17px;
   }
   html.dark {
     color-scheme: dark;

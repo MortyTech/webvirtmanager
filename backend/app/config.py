@@ -120,11 +120,18 @@ class HostConfig:
 
     @property
     def transport(self) -> str:
-        """'ssh', 'tcp', or '' for the libvirt URI scheme (qemu+ssh/tcp)."""
-        scheme = urlparse(self.connection_uri).scheme or ""
+        """'ssh', 'tcp' or 'unix' from the libvirt URI scheme.
+
+        qemu:///system (no host) and qemu+unix:///system are the local libvirt
+        socket ('unix').
+        """
+        p = urlparse(self.connection_uri)
+        scheme = (p.scheme or "").lower()
         if "+" in scheme:
-            return scheme.split("+", 1)[1].lower()
-        return scheme.lower()
+            return scheme.split("+", 1)[1]
+        if scheme == "qemu" and not p.hostname:
+            return "unix"
+        return scheme
 
 
 @dataclass
@@ -192,6 +199,10 @@ def _validate_hosts(hosts: Dict[str, HostConfig]) -> None:
             errors.append(f"[{name}]: qemu+ssh connection requires auth_type=ssh_key (got '{h.auth_type}')")
         elif t == "tcp" and h.auth_type not in ("sasl", "none"):
             errors.append(f"[{name}]: qemu+tcp connection requires auth_type=sasl or none (got '{h.auth_type}')")
+        elif t == "unix" and h.auth_type != "none":
+            errors.append(f"[{name}]: local socket (qemu:///system) requires auth_type=none (got '{h.auth_type}')")
+        elif t not in ("ssh", "tcp", "unix"):
+            errors.append(f"[{name}]: unsupported connection_uri transport '{t}' (use qemu+ssh, qemu+tcp or qemu:///system)")
         # per-auth_type credential rules
         if h.auth_type == "sasl":
             if not h.username:

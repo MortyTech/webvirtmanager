@@ -103,6 +103,13 @@ password = MySecretPassword123
 connection_uri = qemu+tcp://192.168.1.112/system
 auth_type = none                   ; plain TCP; username/password ignored
 
+# Local libvirt on the machine running Webvirt (e.g. a controller): mount the
+# libvirt socket into the container (/run/libvirt/libvirt-sock) and run it with
+# network_mode: host. VNC is reached on this machine directly, even 127.0.0.1.
+# [local]
+# connection_uri = qemu:///system
+# auth_type = none
+
 # Legacy shorthand (still works, = ssh_key with the default key):
 # [hosts]
 # node01 = qemu+ssh://root@node01/system

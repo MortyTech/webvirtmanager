@@ -197,6 +197,7 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
 
     # Decide how the WS-to-VNC proxy reaches the VNC port:
     #   - tcp transport host: always direct (no ssh credentials to tunnel with)
+    #   - unix (local socket): always direct, to the VNC port on this machine
     #   - ssh transport host: ssh tunnel unless vnc.mode = direct
     use_tunnel = transport == "ssh" and mode != "direct"
 
@@ -205,7 +206,12 @@ def create_vnc_session(host: str, vm: str, owner_sid: str) -> dict:
         # Direct: connect straight to the VNC port. Only viable when the
         # container can route to the host and the VNC is bound to a reachable
         # address (not 127.0.0.1).
-        target_host = _direct_target_host(uri, listen)
+        if transport == "unix":
+            # Local libvirt socket: the VMs run on this same machine (the
+            # container uses the host network), so the host's loopback works.
+            target_host = listen if listen and listen not in ("0.0.0.0", "::", "*") else "127.0.0.1"
+        else:
+            target_host = _direct_target_host(uri, listen)
         target_port = vnc_port
         try:
             _probe_vnc_host(target_host, target_port)
